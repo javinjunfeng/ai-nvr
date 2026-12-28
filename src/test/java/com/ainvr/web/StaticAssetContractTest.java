@@ -31,9 +31,9 @@ class StaticAssetContractTest {
 
         assertTrue(html.contains("btnPreviewBack"), "预览弹层缺少应用内返回按钮");
         assertTrue(html.contains("btnPlayerBack"), "回放弹层缺少应用内返回按钮");
-        assertTrue(html.contains("v=114"), "静态资源版本号未同步升级，WebView 会命中旧缓存");
+        assertTrue(html.contains("v=115"), "静态资源版本号未同步升级，WebView 会命中旧缓存");
         // v2.3.1 第四十二轮回归锁：WebCodecs+canvas 直解（App 宿主 video 播放必被系统全屏接管）
-        assertTrue(html.contains("vendor/mp4box.all.min.js?v=114"), "缺少 mp4box vendor 脚本（canvas 直解解复用依赖）");
+        assertTrue(html.contains("vendor/mp4box.all.min.js?v=115"), "缺少 mp4box vendor 脚本（canvas 直解解复用依赖）");
         // v2.3.1 第四十六轮回归锁：移动端 WKWebView 的 WebCodecs VideoDecoder 崩溃/黑屏，
         // 必须禁用 canvas 直解、auto 模式走兼容画面；桌面保留 canvas。真机铁证：
         // iPhone iOS18.7 飞牛 App canvas 挂载成功后数秒 WebContent 崩溃（闪退），回放 HEVC 黑屏。
@@ -148,7 +148,7 @@ class StaticAssetContractTest {
         assertTrue(js.contains("net.outerHTML = html"), "轮询应经 onlineBadge 重生成徽标，不得盲写在线/离线");
         assertTrue(js.contains("data-sleeping"), "卡片应带休眠态标记供轮询检测整卡重渲染");
         assertTrue(js.contains("badge off\">休眠中"), "休眠中应显示「休眠中」徽标而非预览中/录像中");
-        assertTrue(js.contains("dev.sleeping === true) { img.hidden = false; return; }"), "休眠中应跳过快照轮询保留最近画面");
+        assertTrue(js.contains("dev.sleeping === true) { return; }"), "休眠中应跳过实时画面轮询（避免为休眠摄像头建流）");
         assertTrue(js.contains("(pointer: coarse)"), "触屏端应检测粗指针以禁用预览原生控件");
         // v2.3.1 第十四轮：对讲 16k 主路径与兜底插值互斥（无声回归锁）
         assertTrue(js.contains("rate === 16000"), "对讲 16k 主路径应与兜底插值互斥（无声回归锁）");

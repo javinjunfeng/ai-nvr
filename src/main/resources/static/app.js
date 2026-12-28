@@ -419,6 +419,7 @@
         if (now - state.lastLoads.dashboard > 30000) { loadDashboard(); }
         if (!state.lastLoads.boards) { loadBoards(); }
         if (!state.lastLoads.about) { loadAbout(); }
+        startCardLive(); // 解锁后摄像头页仍在时立即恢复卡片实时画面轮询
     }
 
     /** 停掉主界面轮询：锁定/登出后不再空转——原实现锁定后 5s 设备轮询与 30s 概览扫描
@@ -426,6 +427,7 @@
     function stopAppTimers() {
         if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
         if (state.dashTimer) { clearInterval(state.dashTimer); state.dashTimer = null; }
+        stopCardLive();
     }
 
     /* ---------- 访问密码门禁路由 ---------- */
@@ -1010,8 +1012,9 @@
                     + '<circle cx="8" cy="26" r="1" fill="#e6edf3" opacity=".5"/>'
                     + '<path d="M43 13a19 19 0 1 0 10.5 24.5A16.5 16.5 0 0 1 43 13z" fill="#c9d3de" opacity=".9"/>'
                     + '</svg><span>休眠中 · 点击唤醒</span></span>'
-                : '<img class="cam-media-img" data-snap-did="' + esc(c.did) + '" alt="最近画面" loading="lazy" hidden>' +
-                  '<span class="cam-media-hint">' + (c.online ? '快照加载中…' : '') + '</span>') +
+                : (c.online ? '<span class="cam-media-tag">实时</span>' : '')
+                    + '<img class="cam-media-img" data-snap-did="' + esc(c.did) + '" alt="实时画面" loading="lazy" hidden>' +
+                  '<span class="cam-media-hint">' + (c.online ? '实时画面加载中…' : '') + '</span>') +
             (sleeping ? '<span class="cam-sleep-play" aria-hidden="true"><span class="tri"></span></span>' : '') +
             '</button>' +
             '<div class="cam-top"><div>' +
@@ -1151,31 +1154,99 @@
         }
     }
 
-    /** v2.3.0 摄像头卡快照：随概览 30 秒刷新；偏好存本浏览器，设置里可关。 */
+    /** 摄像头卡实时画面：随概览刷新保底；偏好存本浏览器，设置里可关。 */
     var CARD_SNAP_KEY = 'ainvr_card_snap';
     function cardSnapOn() {
         try { return localStorage.getItem(CARD_SNAP_KEY) !== 'off'; } catch (e) { return true; }
     }
-    function refreshCardSnaps() {
-        if (!cardSnapOn() || $('tab-cameras').hidden) { return; }
-        Array.prototype.forEach.call(document.querySelectorAll('.cam-media-img[data-snap-did]'), function (img) {
+    /** 摄像头卡自动直播轮询（多路同时显示，约 1 秒/帧，错峰请求）：使用后端共享帧源 /api/frame/{did}。 */
+    var CARD_LIVE_INTERVAL_MS = 1000;
+    var cardLiveTimer = null;
+    function cardLiveActive() {
+        var tc = $('tab-cameras');
+        var av = $('appView');
+        return cardSnapOn() && tc && !tc.hidden && av && !av.hidden && !document.hidden;
+    }
+    function startCardLive() {
+        if (!cardLiveActive()) { stopCardLive(); return; }
+        if (!cardLiveTimer) {
+            cardLiveTimer = setInterval(refreshCardLiveFrames, CARD_LIVE_INTERVAL_MS);
+        }
+        refreshCardLiveFrames();
+    }
+    function stopCardLive() {
+        if (cardLiveTimer) { clearInterval(cardLiveTimer); cardLiveTimer = null; }
+    }
+    function cardLiveVisible(img) {
+        try {
+            var r = img.getBoundingClientRect();
+            var h = window.innerHeight || document.documentElement.clientHeight || 0;
+            return r.bottom > -120 && r.top < h + 120;
+        } catch (e) { return true; }
+    }
+    function refreshCardLiveFrames() {
+        if (!cardLiveActive()) { return; }
+        var imgs = document.querySelectorAll('.cam-media-img[data-snap-did]');
+        var idx = 0;
+        Array.prototype.forEach.call(imgs, function (img) {
+            if (!img.isConnected) { return; }
             var did = img.getAttribute('data-snap-did');
-            var dev = null;
-            state.devices.forEach(function (c) { if (String(c.did) === String(did)) { dev = c; } });
+            var dev = findDevice(did);
             if (!dev || !dev.online) { img.hidden = true; return; }
-            // v2.3.1 休眠中不再轮询快照（无新帧且避免为休眠摄像头反复建流订阅），保留最近画面
-            if (dev.sleeping === true) { img.hidden = false; return; }
-            img.hidden = false;
-            img.onerror = function () { img.hidden = true; };
-            img.src = withToken('api/snapshot/' + encodeURIComponent(did) + '?t=' + Date.now());
+            // 休眠中卡片由 cardHtml 渲染为月亮占位（无 img）；此处兜底不请求休眠设备
+            if (dev.sleeping === true) { return; }
+            if (!cardLiveVisible(img)) { return; }
+            var now = Date.now();
+            if (Number(img.dataset.nextAt || 0) > now) { return; }
+            if (img.dataset.loading === '1' || img.dataset.queued === '1') { return; }
+            var delay = idx * 80;
+            idx++;
+            img.dataset.queued = '1';
+            setTimeout(function () {
+                img.dataset.queued = '';
+                if (!cardLiveActive() || !img.isConnected) { return; }
+                var cur = findDevice(did);
+                if (!cur || !cur.online || cur.sleeping === true) { return; }
+                img.dataset.loading = '1';
+                img.onload = function () {
+                    img.dataset.loading = '';
+                    img.dataset.nextAt = '';
+                    img.dataset.hasFrame = '1';
+                    img.hidden = false;
+                };
+                img.onerror = function () {
+                    img.dataset.loading = '';
+                    // 失败退避 5 秒再试，避免离线/超时设备每秒刷请求；已出过画面则保留上一帧
+                    img.dataset.nextAt = String(Date.now() + 5000);
+                    if (img.dataset.hasFrame !== '1') { img.hidden = true; }
+                };
+                // 先移除 hidden 再赋 src（部分浏览器 lazy 图片在 display:none 下不加载）；
+                // 时间戳查询参数绕开移动 WebView 对同 URL 图片的强缓存。
+                img.hidden = false;
+                img.src = withToken('api/frame/' + encodeURIComponent(did)) + '&_=' + Date.now();
+            }, delay);
         });
     }
+    /** 兼容旧调用点：开启时启动卡片实时画面轮询，关闭时停止并隐藏画面。 */
+    function refreshCardSnaps() {
+        if (!cardSnapOn()) {
+            stopCardLive();
+            Array.prototype.forEach.call(document.querySelectorAll('.cam-media-img[data-snap-did]'), function (img) {
+                img.hidden = true;
+            });
+            return;
+        }
+        if (cardLiveActive()) { startCardLive(); }
+    }
     function applyCardSnapPref() {
-        var on = cardSnapOn();
-        Array.prototype.forEach.call(document.querySelectorAll('.cam-media-img[data-snap-did]'), function (img) {
-            img.hidden = !on;
-        });
-        if (on) { refreshCardSnaps(); }
+        if (cardSnapOn()) {
+            refreshCardSnaps();
+        } else {
+            stopCardLive();
+            Array.prototype.forEach.call(document.querySelectorAll('.cam-media-img[data-snap-did]'), function (img) {
+                img.hidden = true;
+            });
+        }
     }
     /** v2.3.1 导航未处理事件角标（侧栏 + 底部栏同步）。 */
     var lastUnhandledCount = 0;
@@ -1329,6 +1400,10 @@
             pb.disabled = !c.online;
             pb.title = c.online ? '点击进入实时预览' : '设备离线，暂不可用';
         });
+        if (!c.online) {
+            var cardImg = card.querySelector('.cam-media-img[data-snap-did]');
+            if (cardImg) { cardImg.hidden = true; }
+        }
     }
 
     function findDevice(did) {
@@ -5427,6 +5502,7 @@
                 '<div class="ev-actions">' +
                     (e.snapshotUrl ? '<button class="btn tiny soft" data-evact="snapshot" data-evid="' + e.id + '">查看快照</button>' : '') +
                     '<button class="btn tiny soft" data-evact="replay" data-evid="' + e.id + '">看回放</button>' +
+                    '<button class="btn tiny soft" data-evact="export" data-evid="' + e.id + '" title="导出事件前后约 35 秒的单个连续视频">导出视频</button>' +
                     (e.type === 'person' || e.type === 'vehicle' || e.type === 'pet'
                         ? '<button class="btn tiny soft" data-evact="archive" data-evid="' + e.id + '">打开归档</button>' : '') +
                     '<button class="btn tiny soft" data-evact="handled" data-evid="' + e.id +
@@ -5694,6 +5770,78 @@
         $('pbDate').value = pb.dateStr;
         await loadTimeline();
         seekTo(p.tMs);
+    }
+
+    /**
+     * 事件告警回放导出：以事件时刻为中心（前 5 秒 ~ 后 30 秒），由服务端把涉及的
+     * 多个 2 分钟分段合并为单个连续 MP4（/api/events/{id}/export）。
+     */
+    async function exportEvVideo(id) {
+        var e = state.evRows.find(function (x) { return x.id === id; }) || state.camRecentIndex[id];
+        if (!e) { toast('未找到该事件', 'err'); return; }
+        var btn = document.querySelector('#evList [data-evact="export"][data-evid="' + id + '"]');
+        if (btn && btn.disabled) return;
+        if (btn) { btn.disabled = true; btn.textContent = '准备中…'; }
+        try {
+            var plan = await api('api/events/' + id + '/export/plan');
+            var a = document.createElement('a');
+            a.href = withToken('api/events/' + id + '/export');
+            a.download = 'ainvr-event-' + id + '.mp4';
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 1000);
+            toast('正在合并导出事件视频（' + (plan.count || 0) + ' 段），请稍候…', 'ok');
+        } catch (err) {
+            if (err.status === 401) { scheduleGateRelock(); return; }
+            toast('导出失败：' + err.message, 'err');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = '导出视频'; }
+        }
+    }
+
+    /**
+     * 回放页自定义范围导出：按当前摄像头与日期，把所选起止时间合并为单个连续 MP4
+     * （/api/recordings/export）。时间输入为 HH:MM[:SS]，按浏览器本地时区换算 epoch 毫秒。
+     */
+    async function exportPbRange() {
+        var did = $('pbCam').value || state.pb.did;
+        var dateStr = $('pbDate').value || state.pb.dateStr;
+        if (!did) { toast('请先选择摄像头', 'err'); return; }
+        if (!dateStr) { toast('请先选择日期', 'err'); return; }
+        var s = $('pbExpStart').value || '00:00:00';
+        var e = $('pbExpEnd').value || '23:59:59';
+        if (s.length === 5) s += ':00';
+        if (e.length === 5) e += ':00';
+        var startMs = new Date(dateStr + 'T' + s).getTime();
+        var endMs = new Date(dateStr + 'T' + e).getTime();
+        if (!isFinite(startMs) || !isFinite(endMs)) { toast('时间格式不正确', 'err'); return; }
+        if (endMs <= startMs) { toast('结束时间必须晚于开始时间', 'err'); return; }
+        var btn = $('btnPbExport');
+        if (btn && btn.disabled) return;
+        if (btn) { btn.disabled = true; btn.textContent = '准备中…'; }
+        try {
+            var plan = await api('api/recordings/export/plan?did=' + encodeURIComponent(did)
+                + '&startMs=' + startMs + '&endMs=' + endMs);
+            var a = document.createElement('a');
+            a.href = withToken('api/recordings/export?did=' + encodeURIComponent(did)
+                + '&startMs=' + startMs + '&endMs=' + endMs);
+            a.download = 'ainvr-' + String(did).replace(/[^A-Za-z0-9._-]/g, '_') + '.mp4';
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 1000);
+            if ($('pbExpHint')) {
+                $('pbExpHint').textContent = '已开始导出 ' + (plan.count || 0) + ' 段合并的连续视频'
+                    + (plan.clippedStartMs ? '（' + hms(plan.clippedStartMs) + ' ~ ' + hms(plan.clippedEndMs) + '）' : '');
+            }
+            toast('正在合并导出连续视频（' + (plan.count || 0) + ' 段），请稍候…', 'ok');
+        } catch (err) {
+            if (err.status === 401) { scheduleGateRelock(); return; }
+            toast('导出失败：' + err.message, 'err');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = '导出视频'; }
+        }
     }
 
     /* ---------- 设置页：运动侦测与自动录像 ---------- */
@@ -7101,6 +7249,7 @@
             var act = b.getAttribute('data-evact');
             if (act === 'snapshot') openEvSnapshot(id);
             else if (act === 'replay') openEvReplay(id);
+            else if (act === 'export') exportEvVideo(id);
             else if (act === 'archive') evOpenArchive(id);
             else if (act === 'handled') evSingle(id, 'handled', b.getAttribute('data-evval'));
             else if (act === 'del') evSingle(id, 'del');
@@ -7128,6 +7277,9 @@
         $('evSnapshotCloseBtn').addEventListener('click', closeEvSnapshot);
         $('btnEvSnapshotReplay').addEventListener('click', function () {
             if (state.evSnapshotId) openEvReplay(state.evSnapshotId);
+        });
+        $('btnEvSnapshotExport').addEventListener('click', function () {
+            if (state.evSnapshotId) exportEvVideo(state.evSnapshotId);
         });
         $('evSnapshotModal').addEventListener('click', function (e) {
             if (e.target === this) closeEvSnapshot();
@@ -7412,6 +7564,7 @@
         $('pbCam').addEventListener('change', loadTimeline);
         $('pbDate').addEventListener('change', loadTimeline);
         $('pbRefresh').addEventListener('click', loadTimeline);
+        $('btnPbExport').addEventListener('click', exportPbRange);
         document.querySelectorAll('#pbZoom [data-zoom]').forEach(function (b) {
             b.addEventListener('click', function () { setZoom(parseInt(b.getAttribute('data-zoom'), 10)); });
         });
@@ -7675,6 +7828,11 @@
         } else {
             pausePb(); stopPbLive();
         }
+        if (name === 'cameras') {
+            startCardLive();
+        } else {
+            stopCardLive();
+        }
         if (name === 'settings') {
             // v2.3.1 切页卡顿优化：30 秒内重复进入设置页不再全量重拉（设置页接口多、
             // 重复渲染开销大）；保存操作后各分组会自行刷新，需要强制最新时用页内刷新按钮
@@ -7782,9 +7940,13 @@
                 try { localStorage.setItem(CARD_SNAP_KEY, snapCb.checked ? 'on' : 'off'); } catch (e2) { /* 存储不可用忽略 */ }
                 applyCardSnapPref();
                 var hint = $('setCardSnapHint');
-                if (hint) { hint.textContent = snapCb.checked ? '已开启：卡片顶部显示最近快照，每 30 秒自动刷新。' : '已关闭：卡片不再请求快照。'; }
+                if (hint) { hint.textContent = snapCb.checked ? '已开启：卡片顶部自动显示实时画面（约 1 秒/帧）。' : '已关闭：卡片不再请求画面。'; }
             });
         }
+        document.addEventListener('visibilitychange', function () {
+            if (document.hidden) { stopCardLive(); }
+            else if (cardLiveActive()) { startCardLive(); }
+        });
 
         // v2.3.1 录像文件弹层：卡片「录像文件」锁定单摄像头；设置页入口看全部；× 关闭
         $('filesClose').addEventListener('click', closeFilesModal);

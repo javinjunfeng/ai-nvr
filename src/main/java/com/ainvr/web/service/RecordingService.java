@@ -612,6 +612,76 @@ public class RecordingService {
         return out;
     }
 
+    /** 供导出服务使用的录像分段（按开始时间升序；durMs 为与时间轴一致的估算时长）。 */
+    public record SegmentSpan(String name, File file, long startMs, long durMs, boolean recording, long size) {
+    }
+
+    private record RawSeg(String name, File file, long startMs, long lastModified, boolean recording, long size) {
+    }
+
+    /**
+     * 查询某摄像头落在 [fromMs, toMs) 范围内的录像分段（按开始时间升序）。
+     * 用于连续视频导出：跨天扫描内存索引，时长估算规则与 {@link #timeline} 一致。
+     */
+    public List<SegmentSpan> segmentsInRange(String did, long fromMs, long toMs) throws IOException {
+        if (did == null || did.isBlank()) {
+            throw ApiException.badRequest("缺少设备 DID");
+        }
+        if (toMs <= fromMs) {
+            throw ApiException.badRequest("结束时间必须晚于开始时间");
+        }
+        ensureIndexFresh();
+        if (!indexReady) {
+            // 导出属于用户主动请求：索引尚未构建完成时同步构建一次，避免直接返回「无录像」。
+            refreshIndex();
+        }
+        long nominalMs = effectiveSegmentSec() * 1000L;
+        RecordingSink sink = active.get(did);
+        String curName = sink == null ? null : sink.currentSegmentName();
+        List<RawSeg> raw = new ArrayList<>();
+        for (Map.Entry<String, SegMeta> e : segIndex.entrySet()) {
+            String fname = e.getKey();
+            Matcher m = TIMELINE_PATTERN.matcher(fname);
+            if (!m.matches() || !did.equals(m.group(1))) {
+                continue;
+            }
+            File f = new File(rootDir, fname);
+            if (!f.isFile()) {
+                continue;
+            }
+            LocalDateTime ldt = LocalDateTime.of(
+                    LocalDate.parse(m.group(3), NAME_DATE),
+                    LocalTime.parse(m.group(4), NAME_TIME));
+            long startMs = ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            SegMeta meta = e.getValue();
+            raw.add(new RawSeg(fname, f, startMs, meta.lastModified(),
+                    fname.equals(curName), meta.size()));
+        }
+        raw.sort(Comparator.comparingLong(RawSeg::startMs));
+        long nowMs = System.currentTimeMillis();
+        List<SegmentSpan> out = new ArrayList<>();
+        for (int i = 0; i < raw.size(); i++) {
+            RawSeg s = raw.get(i);
+            long dur;
+            if (i + 1 < raw.size()) {
+                long gap = raw.get(i + 1).startMs() - s.startMs();
+                dur = (gap > 0 && gap <= MERGE_GAP_MS) ? gap : tailSpanDuration(s, nominalMs, nowMs);
+            } else {
+                dur = tailSpanDuration(s, nominalMs, nowMs);
+            }
+            if (s.startMs() < toMs && s.startMs() + dur > fromMs) {
+                out.add(new SegmentSpan(s.name(), s.file(), s.startMs(), dur, s.recording(), s.size()));
+            }
+        }
+        return out;
+    }
+
+    private static long tailSpanDuration(RawSeg s, long nominalMs, long nowMs) {
+        long ref = s.recording() ? nowMs : s.lastModified();
+        long d = Math.max(1000L, ref - s.startMs());
+        return Math.min(d, nominalMs + 60_000L);
+    }
+
     /** 末段 / 孤立段（含正在写入段）的时长估算。 */
     private long tailDuration(Map<String, Object> seg, long startMs, long nominalMs, long nowMs) {
         boolean recording = (boolean) seg.get("recording");
