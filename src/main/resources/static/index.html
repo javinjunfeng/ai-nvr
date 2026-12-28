@@ -164,7 +164,8 @@
             <!-- v1.2.13 按摄像头分组：快捷标签（与下方设备下拉联动） -->
             <div class="cam-chips" id="evChips"></div>
             <div class="ev-filters">
-                <input type="search" id="evFilterQ" class="select ev-search" placeholder="搜索事件 / 设备 / 类型" aria-label="关键词搜索">
+                <input type="search" id="evFilterQ" class="select ev-search" placeholder="搜索事件 / 设备 / 类型 / 身份" aria-label="关键词搜索">
+                <input type="search" id="evFilterIdentity" class="select" placeholder="身份（姓名 / ID）" aria-label="身份筛选">
                 <select id="evFilterDid" class="select" aria-label="设备"><option value="">全部设备</option></select>
                 <select id="evFilterHandled" class="select" aria-label="处理状态">
                     <option value="">全部状态</option>
@@ -714,13 +715,17 @@
                     <p class="muted small" id="aiModelHint"></p>
                     <hr class="set-sep">
                     <h4>家庭成员人脸识别（默认关闭）</h4>
-                    <p class="muted small">对运动事件中的人形目标做人脸检测与身份匹配（YuNet + SFace，本地离线，模型约 38MB 按需下载）。命中家庭成员后，事件卡片会显示姓名标签；陌生人显示「陌生人」。不上传云端。</p>
+                    <p class="muted small">对运动事件中的人形目标做家庭成员人脸识别（YuNet + SFace），并对猫目标做家猫个体识别（NekoNet 128 维特征，需先下载 AI 目标检测模型）。模型约 62MB 按需下载，本地离线推理，不上传云端。</p>
                     <div class="set-edit">
-                        <label class="ev-switch inline"><input type="checkbox" id="setFaceRecEnabled"> 启用人脸身份识别</label>
-                        <input type="number" id="setFaceThreshold" min="0.30" max="0.90" step="0.01" title="相似度阈值（默认 0.55）">
-                        <input type="number" id="setFaceMargin" min="0" max="0.30" step="0.01" title="与第二名的间隔（默认 0.05）">
+                        <label class="ev-switch inline"><input type="checkbox" id="setFaceRecEnabled"> 启用身份识别（默认关闭）</label>
+                        <label class="ev-switch inline"><input type="checkbox" id="setPersonRecEnabled"> 人员人脸</label>
+                        <label class="ev-switch inline"><input type="checkbox" id="setCatRecEnabled"> 家猫个体</label>
+                        <input type="number" id="setFaceThreshold" min="0.30" max="0.90" step="0.01" title="人脸相似度阈值（默认 0.55）">
+                        <input type="number" id="setFaceMargin" min="0" max="0.30" step="0.01" title="人脸与第二名的间隔（默认 0.05）">
+                        <input type="number" id="setCatThreshold" min="0.30" max="0.95" step="0.01" title="猫特征相似度阈值（默认 0.60）">
+                        <input type="number" id="setFacePeriodicSec" min="0" max="3600" step="5" title="定时抽帧识别间隔（秒，0=关闭，默认 0）">
                         <button class="btn primary" id="btnSaveFaceRec" type="button">保存</button>
-                        <button class="btn" id="btnFaceRecModels" type="button">下载人脸模型</button>
+                        <button class="btn" id="btnFaceRecModels" type="button">下载识别模型</button>
                         <button class="btn" id="btnOpenIdentities" type="button">身份库</button>
                     </div>
                     <p class="muted small" id="setFaceRecHint"></p>
@@ -1126,7 +1131,11 @@
         </div>
         <div class="modal-body">
             <div class="set-edit">
-                <input type="text" id="identityNewName" maxlength="32" placeholder="输入姓名（如：爸爸）">
+                <input type="text" id="identityNewName" maxlength="32" placeholder="输入姓名（如：爸爸 / 咪咪）">
+                <select id="identityNewKind" class="select" aria-label="身份类型">
+                    <option value="person">家庭成员（人脸）</option>
+                    <option value="cat">家猫（个体）</option>
+                </select>
                 <button class="btn primary" id="btnIdentityCreate" type="button">新建身份</button>
                 <button class="btn" id="identityReload" type="button">刷新</button>
             </div>

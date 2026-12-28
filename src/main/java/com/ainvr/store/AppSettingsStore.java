@@ -646,21 +646,33 @@ public class AppSettingsStore {
         Map<String, Object> m = (Map<String, Object>) raw;
         return new RecognitionSettings(
                 bool(m, "enabled", d.enabled()),
+                bool(m, "personEnabled", d.personEnabled()),
+                bool(m, "catEnabled", d.catEnabled()),
                 doubleNum(m, "threshold", d.threshold()),
                 doubleNum(m, "margin", d.margin()),
-                intNum(m, "minFacePx", d.minFacePx()));
+                intNum(m, "minFacePx", d.minFacePx()),
+                doubleNum(m, "catThreshold", d.catThreshold()),
+                doubleNum(m, "catMargin", d.catMargin()),
+                intNum(m, "minCatPx", d.minCatPx()),
+                intNum(m, "periodicSec", d.periodicSec()));
     }
 
-    /** 保存人员人脸识别配置；与默认值相同的项不落盘。 */
+    /** 保存身份识别配置；与默认值相同的项不落盘。 */
     public synchronized void saveRecognitionSettings(RecognitionSettings s) {
         RecognitionSettings v = s == null ? RecognitionSettings.DEFAULTS : s;
         RecognitionSettings d = RecognitionSettings.DEFAULTS;
         Map<String, Object> m = all();
         Map<String, Object> sub = new LinkedHashMap<>();
         if (v.enabled() != d.enabled()) sub.put("enabled", v.enabled());
+        if (v.personEnabled() != d.personEnabled()) sub.put("personEnabled", v.personEnabled());
+        if (v.catEnabled() != d.catEnabled()) sub.put("catEnabled", v.catEnabled());
         if (Double.compare(v.threshold(), d.threshold()) != 0) sub.put("threshold", v.threshold());
         if (Double.compare(v.margin(), d.margin()) != 0) sub.put("margin", v.margin());
         putIfChanged(sub, "minFacePx", v.minFacePx(), d.minFacePx());
+        if (Double.compare(v.catThreshold(), d.catThreshold()) != 0) sub.put("catThreshold", v.catThreshold());
+        if (Double.compare(v.catMargin(), d.catMargin()) != 0) sub.put("catMargin", v.catMargin());
+        putIfChanged(sub, "minCatPx", v.minCatPx(), d.minCatPx());
+        putIfChanged(sub, "periodicSec", v.periodicSec(), d.periodicSec());
         if (sub.isEmpty()) {
             m.remove(KEY_AI_RECOGNITION);
         } else {

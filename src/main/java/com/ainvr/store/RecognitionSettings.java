@@ -1,24 +1,57 @@
 package com.ainvr.store;
 
 /**
- * 人员人脸识别配置（settings.json 的 {@code aiRecognition} 子对象）。
+ * 身份识别配置（settings.json 的 {@code aiRecognition} 子对象）。
  *
- * <p>v2.5.0 新增，默认关闭。开启后对运动事件中的 person 目标做人脸检测与身份匹配，
- * 命中家庭成员则写入事件身份信息；模型为本地 ONNX（YuNet 检测 + SFace 特征）。</p>
+ * <p>v2.5.0 新增，默认关闭。开启后可分别识别家庭成员人脸（YuNet + SFace）与家猫个体
+ * （NekoNet 特征）；全部本地 ONNX 推理，不上传云端。</p>
+ *
+ * <p>v2.5.0 P3 新增 {@code periodicSec}：定时抽帧识别间隔（秒，0=关闭，默认 0）。</p>
  */
 public record RecognitionSettings(
         boolean enabled,
+        boolean personEnabled,
+        boolean catEnabled,
         double threshold,
         double margin,
-        int minFacePx) {
+        int minFacePx,
+        double catThreshold,
+        double catMargin,
+        int minCatPx,
+        int periodicSec) {
 
     public static final RecognitionSettings DEFAULTS =
-            new RecognitionSettings(false, 0.55, 0.05, 32);
+            new RecognitionSettings(false, true, true, 0.55, 0.05, 32, 0.60, 0.05, 48, 0);
+
+    /** 兼容 v2.5.0 初版 4 参数（仅人脸）构造：猫识别开关默认开启但主开关默认关闭。 */
+    public RecognitionSettings(boolean enabled, double threshold, double margin, int minFacePx) {
+        this(enabled, true, true, threshold, margin, minFacePx, 0.60, 0.05, 48, 0);
+    }
+
+    /** 兼容 v2.5.0 P2 9 参数构造（无定时抽帧）。 */
+    public RecognitionSettings(boolean enabled, boolean personEnabled, boolean catEnabled,
+                               double threshold, double margin, int minFacePx,
+                               double catThreshold, double catMargin, int minCatPx) {
+        this(enabled, personEnabled, catEnabled, threshold, margin, minFacePx,
+                catThreshold, catMargin, minCatPx, 0);
+    }
 
     public RecognitionSettings {
         threshold = clamp(threshold, 0.30, 0.90);
         margin = clamp(margin, 0.0, 0.30);
         minFacePx = (int) clamp(minFacePx, 16, 240);
+        catThreshold = clamp(catThreshold, 0.30, 0.95);
+        catMargin = clamp(catMargin, 0.0, 0.30);
+        minCatPx = (int) clamp(minCatPx, 16, 600);
+        periodicSec = (int) clamp(periodicSec, 0, 3600);
+    }
+
+    public boolean personRecognitionEnabled() {
+        return enabled && personEnabled;
+    }
+
+    public boolean catRecognitionEnabled() {
+        return enabled && catEnabled;
     }
 
     private static double clamp(double v, double lo, double hi) {

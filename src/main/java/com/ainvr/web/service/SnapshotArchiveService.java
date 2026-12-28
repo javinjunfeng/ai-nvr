@@ -142,6 +142,16 @@ public class SnapshotArchiveService {
         return s.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
     }
 
+    /** 归档文件名中的身份片段：替换文件系统非法字符并限制长度。 */
+    public static String identityFilePart(String identity) {
+        String s = identity == null ? "" : identity.trim()
+                .replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        if (s.length() > 40) {
+            s = s.substring(0, 40);
+        }
+        return s;
+    }
+
     /**
      * 由事件确定性推导归档文件绝对路径（不发起 IO 的纯计算）：
      * {@code base/yyyy-MM-dd/设备名/HHmmss-{id}-{type}.jpg}。base 为空返回 null。
@@ -155,6 +165,11 @@ public class SnapshotArchiveService {
         String day = DAY_DIR.format(LocalDate.ofInstant(instant, zone));
         String time = FILE_TIME.format(instant.atZone(zone));
         String name = time + "-" + e.id() + "-" + e.type() + ".jpg";
+        String identity = EventIdentities.summary(e);
+        if (!identity.isBlank()) {
+            // 携带识别身份（如「爸爸」「未知猫」），便于在文件管理中直接按人/猫检索
+            name = time + "-" + e.id() + "-" + e.type() + "-" + identityFilePart(identity) + ".jpg";
+        }
         return base.resolve(day).resolve(deviceDirName(e.deviceName(), e.did())).resolve(name);
     }
 

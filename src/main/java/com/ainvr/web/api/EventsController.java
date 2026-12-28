@@ -6,6 +6,7 @@ import com.ainvr.store.EventStore;
 import com.ainvr.store.EventStore.AlarmEvent;
 import com.ainvr.store.EventStore.Filter;
 import com.ainvr.store.EventStore.Page;
+import com.ainvr.web.service.EventIdentities;
 import com.ainvr.web.service.SnapshotArchiveService;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -82,6 +83,7 @@ public class EventsController {
                                     @RequestParam(name = "q", required = false) String q,
                                     @RequestParam(name = "hasSnapshot", required = false) Boolean hasSnapshot,
                                     @RequestParam(name = "hasClip", required = false) String hasClip,
+                                    @RequestParam(name = "identity", required = false) String identity,
                                     @RequestParam(name = "sort", defaultValue = "time_desc") String sort,
                                     @RequestParam(name = "limit", defaultValue = "20") int limit,
                                     @RequestParam(name = "offset", defaultValue = "0") int offset) {
@@ -97,6 +99,9 @@ public class EventsController {
                 }
             }
             matched = filtered;
+        }
+        if (identity != null && !identity.isBlank()) {
+            matched = filterByIdentity(matched, identity);
         }
         int total = matched.size();
         int lim = Math.max(1, Math.min(200, limit));
@@ -151,11 +156,44 @@ public class EventsController {
         return clipStore.get(eventId).map(ClipRecord::ready).orElse(false);
     }
 
+    /** 按身份筛选：匹配已识别身份 id 或名称（支持逗号分隔多个；忽略大小写）。 */
+    private static List<AlarmEvent> filterByIdentity(List<AlarmEvent> events, String identity) {
+        List<String> wanted = new ArrayList<>();
+        for (String s : identity.split(",")) {
+            String v = s.trim();
+            if (!v.isEmpty()) {
+                wanted.add(v);
+            }
+        }
+        if (wanted.isEmpty()) {
+            return events;
+        }
+        List<AlarmEvent> out = new ArrayList<>();
+        for (AlarmEvent e : events) {
+            if (matchesIdentity(e, wanted)) {
+                out.add(e);
+            }
+        }
+        return out;
+    }
+
+    private static boolean matchesIdentity(AlarmEvent e, List<String> wanted) {
+        for (EventIdentities.Item it : EventIdentities.list(e)) {
+            for (String w : wanted) {
+                if (w.equalsIgnoreCase(it.name()) || (!it.id().isEmpty() && w.equalsIgnoreCase(it.id()))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private Map<String, Object> facetsOf(List<AlarmEvent> matched) {
         int unhandled = 0;
         int withClip = 0;
         Map<String, Integer> byType = new LinkedHashMap<>();
         Map<String, Integer> byDid = new LinkedHashMap<>();
+        Map<String, Integer> byIdentity = new LinkedHashMap<>();
         for (AlarmEvent e : matched) {
             if (!e.handled()) {
                 unhandled++;
@@ -165,10 +203,14 @@ public class EventsController {
             }
             byType.merge(e.type(), 1, Integer::sum);
             byDid.merge(e.did(), 1, Integer::sum);
+            for (String name : EventIdentities.names(e)) {
+                byIdentity.merge(name, 1, Integer::sum);
+            }
         }
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("byType", byType);
         f.put("byDid", byDid);
+        f.put("byIdentity", byIdentity);
         f.put("unhandled", unhandled);
         f.put("withClip", withClip);
         return f;
@@ -261,7 +303,7 @@ public class EventsController {
     /** v1.2.15 清空事件：条件全空为全量清空，否则只清当前筛选结果。 */
     public record ClearRequest(String confirm, String did, String type, Boolean handled,
                                String date, Long fromMs, Long toMs, List<String> types,
-                               String q, Boolean hasSnapshot, Boolean hasClip) {
+                               String q, Boolean hasSnapshot, Boolean hasClip, String identity) {
     }
 
     /**
@@ -277,12 +319,17 @@ public class EventsController {
         }
         Filter f = Filter.search(req.did(), req.type(), req.types(), req.handled(), req.date(),
                 req.fromMs(), req.toMs(), req.q(), req.hasSnapshot(), "time_desc", 1, 0);
-        boolean all = !f.hasAnyCondition() && req.hasClip() == null;
+        boolean hasIdentity = req.identity() != null && !req.identity().isBlank();
+        boolean all = !f.hasAnyCondition() && req.hasClip() == null && !hasIdentity;
         int deleted;
-        if (req.hasClip() != null) {
+        if (req.hasClip() != null || hasIdentity) {
+            List<AlarmEvent> scope = store.filter(f);
+            if (hasIdentity) {
+                scope = filterByIdentity(scope, req.identity());
+            }
             List<Long> ids = new ArrayList<>();
-            for (AlarmEvent e : store.filter(f)) {
-                if (isClipReady(e.id()) == req.hasClip()) {
+            for (AlarmEvent e : scope) {
+                if (req.hasClip() == null || isClipReady(e.id()) == req.hasClip()) {
                     ids.add(e.id());
                 }
             }
@@ -357,6 +404,8 @@ public class EventsController {
         m.put("handled", e.handled());
         m.put("handledAt", e.handledAt());
         m.put("detections", e.detections());
+        m.put("identities", EventIdentities.toMaps(EventIdentities.list(e)));
+        m.put("identityNames", EventIdentities.names(e));
         m.put("repeat", e.repeat());
         m.put("snapshotUrl", EventStore.snapshotUrl(e));
         ClipRecord clip = clipStore.get(e.id()).orElse(null);

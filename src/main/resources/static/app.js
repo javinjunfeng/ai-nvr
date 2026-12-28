@@ -2125,39 +2125,47 @@
     var faceRecPollTimer = null;
 
     function faceRecModelText(r) {
-        if (r.downloading) {
-            var pct = r.downloadProgress != null && r.downloadProgress >= 0
-                ? r.downloadProgress + '%' : fmtModelBytes(r.downloadReceived);
-            return '人脸模型下载中… ' + pct;
+        if (r.downloading || r.catDownloading) {
+            var pct = r.downloadProgress != null && r.downloadProgress >= 0 ? r.downloadProgress + '%' : fmtModelBytes(r.downloadReceived);
+            var cpct = r.catDownloadProgress != null && r.catDownloadProgress >= 0 ? r.catDownloadProgress + '%' : fmtModelBytes(r.catDownloadReceived);
+            return '识别模型下载中… 人脸 ' + pct + ' / 猫 ' + cpct;
         }
         var y = r.yunetReady ? 'YuNet 已就绪' : 'YuNet 未下载';
         var s = r.sfaceReady ? 'SFace 已就绪' : 'SFace 未下载';
-        var text = y + ' · ' + s + '（目录：' + (r.modelsDir || '') + '）';
-        if (r.downloadError) text += ' · 上次下载失败：' + r.downloadError;
+        var c = r.catReady ? '猫模型已就绪' : '猫模型未下载';
+        var text = y + ' · ' + s + ' · ' + c + '（目录：' + (r.modelsDir || '') + '）';
+        if (r.downloadError) text += ' · 人脸模型下载失败：' + r.downloadError;
+        if (r.catDownloadError) text += ' · 猫模型下载失败：' + r.catDownloadError;
         return text;
     }
 
     function renderFaceRec(r) {
         if (!$('setFaceRecEnabled')) return;
         $('setFaceRecEnabled').checked = !!r.enabled;
+        if ($('setPersonRecEnabled')) $('setPersonRecEnabled').checked = r.personEnabled !== false;
+        if ($('setCatRecEnabled')) $('setCatRecEnabled').checked = r.catEnabled !== false;
         $('setFaceThreshold').value = r.threshold != null ? r.threshold : 0.55;
         $('setFaceMargin').value = r.margin != null ? r.margin : 0.05;
+        if ($('setCatThreshold')) $('setCatThreshold').value = r.catThreshold != null ? r.catThreshold : 0.60;
+        if ($('setFacePeriodicSec')) $('setFacePeriodicSec').value = r.periodicSec != null ? r.periodicSec : 0;
         var st = $('faceModelState');
         if (st) st.textContent = faceRecModelText(r);
         var hint = $('setFaceRecHint');
         if (hint) {
-            hint.textContent = '默认关闭；需先下载人脸模型（约 38MB）并在「身份库」创建家庭成员样本。'
-                + '相似度阈值默认 0.55，间隔默认 0.05；识别结果写入事件身份标签。';
+            hint.textContent = '默认关闭；需先下载识别模型（人脸 YuNet+SFace 约 38MB、猫 NekoNet 约 24MB），'
+                + '并在「身份库」创建家庭成员/家猫样本。人脸阈值默认 0.55、猫阈值默认 0.60；识别结果写入事件身份标签。'
+                + '定时抽帧间隔（秒，0=关闭）开启后按周期识别在线摄像头并写入事件（同一身份 60 秒内不重复）。';
         }
         var btn = $('btnFaceRecModels');
         if (btn) {
-            btn.disabled = !!r.downloading;
-            btn.textContent = r.downloading ? '下载中…'
-                : ((r.yunetReady && r.sfaceReady) ? '模型已就绪' : '下载人脸模型');
+            var allReady = !!r.yunetReady && !!r.sfaceReady && !!r.catReady;
+            btn.disabled = !!(r.downloading || r.catDownloading);
+            btn.textContent = (r.downloading || r.catDownloading) ? '下载中…'
+                : (allReady ? '模型已就绪' : '下载识别模型');
         }
-        if (r.downloading && !faceRecPollTimer) {
+        if ((r.downloading || r.catDownloading) && !faceRecPollTimer) {
             faceRecPollTimer = setInterval(function () { loadFaceRecSettings(); }, 1500);
-        } else if (!r.downloading && faceRecPollTimer) {
+        } else if (!r.downloading && !r.catDownloading && faceRecPollTimer) {
             clearInterval(faceRecPollTimer);
             faceRecPollTimer = null;
         }
@@ -2176,8 +2184,12 @@
     async function saveFaceRecSettings() {
         var body = {
             enabled: $('setFaceRecEnabled').checked,
+            personEnabled: $('setPersonRecEnabled') ? $('setPersonRecEnabled').checked : true,
+            catEnabled: $('setCatRecEnabled') ? $('setCatRecEnabled').checked : true,
             threshold: Number($('setFaceThreshold').value),
-            margin: Number($('setFaceMargin').value)
+            margin: Number($('setFaceMargin').value),
+            catThreshold: $('setCatThreshold') ? Number($('setCatThreshold').value) : 0.60,
+            periodicSec: $('setFacePeriodicSec') ? Number($('setFacePeriodicSec').value) : 0
         };
         try {
             var r = await api('api/ai/recognition/config', {
@@ -2222,8 +2234,10 @@
                         '<button type="button" data-id-sample-del="1" data-id="' + esc(id.id) +
                         '" data-sample="' + esc(s.id) + '" title="删除样本">×</button></span>';
                 }).join('');
+                var kindName = id.kind === 'cat' ? '家猫' : '成员';
                 return '<div class="identity-row" data-identity="' + esc(id.id) + '">' +
                     '<div class="identity-head"><b>' + esc(id.name) + '</b>' +
+                    '<span class="ev-tag">' + kindName + '</span>' +
                     '<span class="muted small">' + (id.sampleCount || 0) + ' 个样本</span>' +
                     '<label class="btn tiny soft">上传照片<input type="file" accept="image/*" multiple data-id-upload="' +
                     esc(id.id) + '" hidden></label>' +
@@ -2293,10 +2307,11 @@
     async function createIdentity() {
         var name = ($('identityNewName').value || '').trim();
         if (!name) { toast('请输入姓名', 'err'); return; }
+        var kind = $('identityNewKind') ? $('identityNewKind').value : 'person';
         try {
             await api('api/identities', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: name, kind: 'person' })
+                body: JSON.stringify({ name: name, kind: kind })
             });
             $('identityNewName').value = '';
             toast('身份已创建，请上传照片或从事件选图', 'ok');
@@ -5688,6 +5703,7 @@
         var did = $('evFilterDid').value;
         var handled = $('evFilterHandled').value;
         var q = $('evFilterQ') ? ($('evFilterQ').value || '').trim() : '';
+        var identity = $('evFilterIdentity') ? ($('evFilterIdentity').value || '').trim() : '';
         var types = evSelectedTypes();
         var range = $('evFilterRange') ? $('evFilterRange').value : '';
         var from = $('evFilterFrom') ? $('evFilterFrom').value : '';
@@ -5696,6 +5712,7 @@
         var sort = $('evFilterSort') ? $('evFilterSort').value : 'time_desc';
         if (did) p.push('did=' + encodeURIComponent(did));
         if (q) p.push('q=' + encodeURIComponent(q));
+        if (identity) p.push('identity=' + encodeURIComponent(identity));
         if (types.length) p.push('types=' + encodeURIComponent(types.join(',')));
         if (handled !== '') p.push('handled=' + handled);
         var bounds = evRangeBounds(range, from, to);
@@ -6024,6 +6041,7 @@
         var did = $('evFilterDid').value;
         var handled = $('evFilterHandled').value;
         var q = $('evFilterQ') ? ($('evFilterQ').value || '').trim() : '';
+        var identity = $('evFilterIdentity') ? ($('evFilterIdentity').value || '').trim() : '';
         var types = evSelectedTypes();
         var range = $('evFilterRange') ? $('evFilterRange').value : '';
         var from = $('evFilterFrom') ? $('evFilterFrom').value : '';
@@ -6031,6 +6049,7 @@
         var clip = $('evFilterClip') ? $('evFilterClip').value : '';
         if (did) b.did = did;
         if (q) b.q = q;
+        if (identity) b.identity = identity;
         if (types.length) b.types = types;
         if (handled !== '') b.handled = (handled === 'true');
         var bounds = evRangeBounds(range, from, to);
@@ -7728,6 +7747,7 @@
             $('evFilterDid').value = '';
             $('evFilterHandled').value = '';
             if ($('evFilterQ')) $('evFilterQ').value = '';
+            if ($('evFilterIdentity')) $('evFilterIdentity').value = '';
             if ($('evFilterRange')) $('evFilterRange').value = '';
             if ($('evFilterFrom')) { $('evFilterFrom').value = ''; $('evFilterFrom').hidden = true; }
             if ($('evFilterTo')) { $('evFilterTo').value = ''; $('evFilterTo').hidden = true; }
@@ -7745,7 +7765,7 @@
             loadEvents(true);
         });
         ['evFilterDid', 'evFilterHandled', 'evFilterRange', 'evFilterFrom', 'evFilterTo',
-            'evFilterClip', 'evFilterSort'].forEach(function (id) {
+            'evFilterClip', 'evFilterSort', 'evFilterIdentity'].forEach(function (id) {
             if (!$(id)) return;
             $(id).addEventListener('change', function () {
                 if (id === 'evFilterDid') { updateEvLockChip(); }

@@ -318,8 +318,26 @@ public class HaMqttService {
         if (e.detections() != null && !e.detections().isEmpty()) {
             p.put("detections", e.detections());
         }
+        var ids = EventIdentities.list(e);
+        if (!ids.isEmpty()) {
+            List<Map<String, Object>> list = new java.util.ArrayList<>();
+            for (EventIdentities.Item it : ids) {
+                list.add(it.toMap());
+            }
+            p.put("identities", list);
+            p.put("identityNames", EventIdentities.names(e));
+            EventIdentities.Item primary = ids.stream()
+                    .filter(EventIdentities.Item::known).findFirst().orElse(ids.get(0));
+            p.put("identityName", primary.name());
+            p.put("identityKind", primary.kind());
+            p.put("identityKnown", primary.known());
+        }
         publishString(topic(cfg, "events/" + e.did()),
                 mapper.writeValueAsString(p), false);
+        String summary = EventIdentities.summary(e);
+        if (!summary.isBlank()) {
+            publishString(topic(cfg, "cam/" + e.did() + "/identity"), summary, false);
+        }
     }
 
     // ===================== discovery 与周期快照 =====================

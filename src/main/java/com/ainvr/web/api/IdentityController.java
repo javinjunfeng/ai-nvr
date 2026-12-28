@@ -5,6 +5,8 @@ import com.ainvr.store.EventStore;
 import com.ainvr.store.IdentityStore;
 import com.ainvr.store.IdentityStore.Identity;
 import com.ainvr.store.IdentityStore.Sample;
+import com.ainvr.web.service.AiDetectService;
+import com.ainvr.web.service.CatRecognitionService;
 import com.ainvr.web.service.FaceRecognitionService;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -36,12 +38,18 @@ public class IdentityController {
     private final IdentityStore identities;
     private final EventStore events;
     private final FaceRecognitionService faceRecognition;
+    private final CatRecognitionService catRecognition;
+    private final AiDetectService aiDetectService;
 
     public IdentityController(IdentityStore identities, EventStore events,
-                              FaceRecognitionService faceRecognition) {
+                              FaceRecognitionService faceRecognition,
+                              CatRecognitionService catRecognition,
+                              AiDetectService aiDetectService) {
         this.identities = identities;
         this.events = events;
         this.faceRecognition = faceRecognition;
+        this.catRecognition = catRecognition;
+        this.aiDetectService = aiDetectService;
     }
 
     @GetMapping("/identities")
@@ -50,10 +58,12 @@ public class IdentityController {
         for (Identity id : identities.list()) {
             list.add(present(id));
         }
+        Map<String, Object> model = new LinkedHashMap<>(faceRecognition.status());
+        model.putAll(catRecognition.status());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("list", list);
         m.put("total", list.size());
-        m.put("model", faceRecognition.status());
+        m.put("model", model);
         return m;
     }
 
@@ -128,6 +138,11 @@ public class IdentityController {
         } else {
             throw ApiException.badRequest("请提供 imageBase64 或 eventId");
         }
+        Identity ident = identities.get(id).orElseThrow(
+                () -> ApiException.notFound("身份不存在：" + id));
+        if ("cat".equals(ident.kind())) {
+            return addCatSample(ident, jpeg, source);
+        }
         FaceRecognitionService.EnrollResult r = faceRecognition.enroll(id, jpeg, source);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("ok", true);
@@ -135,6 +150,48 @@ public class IdentityController {
         m.put("faceCount", r.faceCount());
         m.put("faceScore", Math.round(r.faceScore() * 1000) / 1000.0);
         m.put("identity", present(identities.get(id).orElseThrow()));
+        return m;
+    }
+
+    /** 猫样本注册：先用粗目标检测定位最大猫框，再交给猫特征模型注册。 */
+    private Map<String, Object> addCatSample(Identity ident, byte[] jpeg, String source) {
+        List<Map<String, Object>> dets;
+        try {
+            dets = aiDetectService.detectObjects(jpeg);
+        } catch (Exception e) {
+            throw ApiException.badRequest("目标检测失败：" + e.getMessage());
+        }
+        float[] bestBox = null;
+        double bestArea = 0;
+        for (Map<String, Object> d : dets) {
+            if (!"pet".equals(d.get("type")) || !"cat".equals(d.get("label"))) {
+                continue;
+            }
+            Object boxObj = d.get("box");
+            if (!(boxObj instanceof List<?> box) || box.size() != 4) {
+                continue;
+            }
+            float top = ((Number) box.get(0)).floatValue();
+            float left = ((Number) box.get(1)).floatValue();
+            float bottom = ((Number) box.get(2)).floatValue();
+            float right = ((Number) box.get(3)).floatValue();
+            double area = Math.max(0, bottom - top) * Math.max(0, right - left);
+            if (area > bestArea) {
+                bestArea = area;
+                bestBox = new float[]{top, left, bottom, right};
+            }
+        }
+        if (bestBox == null) {
+            throw ApiException.badRequest("未检测到可用猫（请确保画面中有清晰的猫，且已下载 AI 目标检测模型）");
+        }
+        CatRecognitionService.EnrollResult r =
+                catRecognition.enroll(ident.id(), jpeg, bestBox, source);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("ok", true);
+        m.put("sampleId", r.sample().id());
+        m.put("faceCount", 1);
+        m.put("faceScore", r.boxScore());
+        m.put("identity", present(identities.get(ident.id()).orElseThrow()));
         return m;
     }
 

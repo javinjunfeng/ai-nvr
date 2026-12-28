@@ -79,6 +79,34 @@ class IdentityStoreTest {
     }
 
     @Test
+    void matchFiltersByKindAndCatKindAccepted() {
+        IdentityStore store = new IdentityStore(dir);
+        IdentityStore.Identity person = store.create("爸爸", "person");
+        IdentityStore.Identity cat = store.create("咪咪", "pet");
+        assertEquals("cat", cat.kind());
+        store.addSample(person.id(), new float[]{1, 0}, new byte[]{1}, "upload");
+        store.addSample(cat.id(), new float[]{1, 0}, new byte[]{2}, "upload");
+        assertTrue(store.hasKind("cat"));
+        assertTrue(store.hasKind("person"));
+
+        IdentityStore.MatchResult mp = store.match(new float[]{1, 0}, 0.5, 0, "person");
+        assertTrue(mp.known());
+        assertEquals("爸爸", mp.name());
+        IdentityStore.MatchResult mc = store.match(new float[]{1, 0}, 0.5, 0, "cat");
+        assertTrue(mc.known());
+        assertEquals("咪咪", mc.name());
+        assertFalse(store.match(new float[]{1, 0}, 0.5, 0, "other").known());
+
+        boolean thrown = false;
+        try {
+            store.create("非法", "robot");
+        } catch (IllegalArgumentException e) {
+            thrown = true;
+        }
+        assertTrue(thrown);
+    }
+
+    @Test
     void emptyNameRejected() {
         IdentityStore store = new IdentityStore(dir);
         boolean thrown = false;

@@ -96,6 +96,7 @@ public class AiDetectService {
     private final AppSettingsStore settingsStore;
     private final EventStore events;
     private final FaceRecognitionService faceRecognition;
+    private final CatRecognitionService catRecognition;
 
     private final Object sessionLock = new Object();
     private volatile OrtSession session;
@@ -115,10 +116,12 @@ public class AiDetectService {
 
     @Autowired
     public AiDetectService(AppSettingsStore settingsStore, EventStore events,
-                           FaceRecognitionService faceRecognition) {
+                           FaceRecognitionService faceRecognition,
+                           CatRecognitionService catRecognition) {
         this.settingsStore = settingsStore;
         this.events = events;
         this.faceRecognition = faceRecognition;
+        this.catRecognition = catRecognition;
         ThreadFactory tf = r -> {
             Thread t = new Thread(r, "ai-detect");
             t.setDaemon(true);
@@ -129,9 +132,9 @@ public class AiDetectService {
                 new java.util.concurrent.LinkedBlockingQueue<>(), tf);
     }
 
-    /** 兼容旧测试/调用：不接人脸识别。 */
+    /** 兼容旧测试/调用：不接身份识别。 */
     public AiDetectService(AppSettingsStore settingsStore, EventStore events) {
-        this(settingsStore, events, null);
+        this(settingsStore, events, null, null);
     }
 
     @PostConstruct
@@ -192,13 +195,7 @@ public class AiDetectService {
                     return;
                 }
                 List<Map<String, Object>> detections = detect(jpeg);
-                if (faceRecognition != null && settingsStore.recognitionSettings().enabled()) {
-                    try {
-                        mergeFaces(detections, faceRecognition.recognize(jpeg));
-                    } catch (Throwable t) {
-                        log.debug("人脸身份识别跳过：{}", t.toString());
-                    }
-                }
+                applyIdentities(jpeg, detections);
                 if (detections.isEmpty()) {
                     return; // 没有高置信度目标，事件保持 motion
                 }
@@ -211,6 +208,51 @@ public class AiDetectService {
         } catch (Exception ex) {
             log.warn("AI 分类失败 eventId={}: {}", eventId, ex.toString());
         }
+    }
+
+    /** 在粗检测结果上叠加人脸/家猫身份（遵守识别子开关；模型缺失时跳过）。 */
+    private void applyIdentities(byte[] jpeg, List<Map<String, Object>> detections) {
+        var recCfg = settingsStore.recognitionSettings();
+        if (faceRecognition != null && recCfg.personRecognitionEnabled()) {
+            try {
+                mergeFaces(detections, faceRecognition.recognize(jpeg));
+            } catch (Throwable t) {
+                log.debug("人脸身份识别跳过：{}", t.toString());
+            }
+        }
+        if (catRecognition != null && recCfg.catRecognitionEnabled()) {
+            try {
+                List<float[]> catBoxes = new ArrayList<>();
+                for (Map<String, Object> d : detections) {
+                    if ("pet".equals(d.get("type")) && "cat".equals(d.get("label"))) {
+                        float[] box = boxOf(d);
+                        if (box != null) {
+                            catBoxes.add(box);
+                        }
+                    }
+                }
+                if (!catBoxes.isEmpty()) {
+                    mergeCats(detections, catRecognition.recognize(jpeg, catBoxes));
+                }
+            } catch (Throwable t) {
+                log.debug("猫身份识别跳过：{}", t.toString());
+            }
+        }
+    }
+
+    /**
+     * 检测 + 身份识别（人脸/家猫），无视 AI 粗分类总开关，仅要求模型可用；
+     * 供手动/定时/外部触发扫描接口使用。
+     */
+    public List<Map<String, Object>> detectAndRecognize(byte[] jpeg)
+            throws IOException, ai.onnxruntime.OrtException {
+        if (jpeg == null || jpeg.length == 0) {
+            return List.of();
+        }
+        View v = detectObjectsInternal(jpeg);
+        List<Map<String, Object>> detections = new ArrayList<>(v.detections);
+        applyIdentities(jpeg, detections);
+        return detections;
     }
 
     /**
@@ -270,10 +312,50 @@ public class AiDetectService {
     private static void putIdentity(Map<String, Object> d, FaceRecognitionService.FaceMatch f) {
         d.put("identityId", f.known() ? f.identityId() : "");
         d.put("identityName", f.known() ? f.identityName() : "陌生人");
+        d.put("identityKind", "person");
         d.put("known", f.known());
         d.put("identityScore", round3(f.matchScore()));
         d.put("identitySecondScore", round3(f.secondScore()));
         d.put("faceScore", round3(f.faceScore()));
+    }
+
+    private static float[] boxOf(Map<String, Object> d) {
+        Object boxObj = d.get("box");
+        if (!(boxObj instanceof List<?> box) || box.size() != 4) {
+            return null;
+        }
+        try {
+            return new float[]{
+                    ((Number) box.get(0)).floatValue(), ((Number) box.get(1)).floatValue(),
+                    ((Number) box.get(2)).floatValue(), ((Number) box.get(3)).floatValue()};
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void mergeCats(List<Map<String, Object>> detections,
+                                  List<CatRecognitionService.CatMatch> matches) {
+        if (matches == null || matches.isEmpty() || detections == null) {
+            return;
+        }
+        List<Map<String, Object>> cats = new ArrayList<>();
+        for (Map<String, Object> d : detections) {
+            if ("pet".equals(d.get("type")) && "cat".equals(d.get("label"))
+                    && d.get("identityId") == null) {
+                cats.add(d);
+            }
+        }
+        int n = Math.min(cats.size(), matches.size());
+        for (int i = 0; i < n; i++) {
+            CatRecognitionService.CatMatch m = matches.get(i);
+            Map<String, Object> d = cats.get(i);
+            d.put("identityId", m.known() ? m.identityId() : "");
+            d.put("identityName", m.known() ? m.identityName() : "未知猫");
+            d.put("identityKind", "cat");
+            d.put("known", m.known());
+            d.put("identityScore", round3(m.matchScore()));
+            d.put("identitySecondScore", round3(m.secondScore()));
+        }
     }
 
     private static float clamp01(float v) {
@@ -289,13 +371,34 @@ public class AiDetectService {
         if (!cfg.enabled() || jpeg == null || jpeg.length == 0) {
             return List.of();
         }
+        return detectObjects(jpeg);
+    }
+
+    /**
+     * 同步执行粗目标检测（无视 AI 检测总开关，仅要求模型可用）：供身份注册/识别与外部调用
+     * 在没有开启粗分类时仍能从图片中定位人/猫框。
+     */
+    public List<Map<String, Object>> detectObjects(byte[] jpeg)
+            throws IOException, ai.onnxruntime.OrtException {
+        if (jpeg == null || jpeg.length == 0) {
+            return List.of();
+        }
+        View v = detectObjectsInternal(jpeg);
+        return v.detections;
+    }
+
+    private record View(List<Map<String, Object>> detections, int width, int height) {
+    }
+
+    private View detectObjectsInternal(byte[] jpeg) throws IOException, ai.onnxruntime.OrtException {
+        AppSettingsStore.AiSettings cfg = settingsStore.aiSettings();
         OrtSession s = session();
         if (s == null) {
-            return List.of();
+            return new View(List.of(), 0, 0);
         }
         BufferedImage img = ImageIO.read(new ByteArrayInputStream(jpeg));
         if (img == null) {
-            return List.of();
+            return new View(List.of(), 0, 0);
         }
         BufferedImage resized = resize(img, INPUT_SIZE, INPUT_SIZE);
         float minScore = (float) cfg.minScore();
@@ -332,7 +435,7 @@ public class AiDetectService {
             }
         }
         out.sort((a, b) -> Double.compare((Double) b.get("score"), (Double) a.get("score")));
-        return out;
+        return new View(out, img.getWidth(), img.getHeight());
     }
 
     /** 服务状态（设置页展示）：enabled/minScore/模型状态/下载进度/队列长度。 */

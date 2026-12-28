@@ -152,9 +152,14 @@ public class FaceRecognitionService {
         RecognitionSettings cfg = settingsStore.recognitionSettings();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", cfg.enabled());
+        m.put("personEnabled", cfg.personEnabled());
+        m.put("catEnabled", cfg.catEnabled());
         m.put("threshold", cfg.threshold());
         m.put("margin", cfg.margin());
         m.put("minFacePx", cfg.minFacePx());
+        m.put("catThreshold", cfg.catThreshold());
+        m.put("catMargin", cfg.catMargin());
+        m.put("minCatPx", cfg.minCatPx());
         m.put("yunetReady", Files.isRegularFile(yunetPath()));
         m.put("sfaceReady", Files.isRegularFile(sfacePath()));
         m.put("modelsDir", modelsDir.toAbsolutePath().toString());
@@ -270,7 +275,7 @@ public class FaceRecognitionService {
     /** 对事件快照/上传图片做人脸检测 + 身份匹配；未开启或模型缺失返回空列表。 */
     public List<FaceMatch> recognize(byte[] jpeg) {
         RecognitionSettings cfg = settingsStore.recognitionSettings();
-        if (!cfg.enabled() || jpeg == null || jpeg.length == 0) {
+        if (!cfg.personRecognitionEnabled() || jpeg == null || jpeg.length == 0) {
             return List.of();
         }
         synchronized (inferenceLock) {
@@ -289,7 +294,7 @@ public class FaceRecognitionService {
                 for (FaceBox f : faces) {
                     try {
                         float[] emb = extractEmbedding(img, f);
-                        MatchResult mr = identities.match(emb, cfg.threshold(), cfg.margin());
+                        MatchResult mr = identities.match(emb, cfg.threshold(), cfg.margin(), "person");
                         out.add(new FaceMatch(f.x(), f.y(), f.w(), f.h(), f.score(),
                                 img.getWidth(), img.getHeight(),
                                 mr.known(), mr.identityId(), mr.name(), mr.score(), mr.secondScore()));

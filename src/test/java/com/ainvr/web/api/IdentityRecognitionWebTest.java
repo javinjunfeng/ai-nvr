@@ -5,6 +5,8 @@ import com.ainvr.store.EventStore;
 import com.ainvr.store.IdentityStore;
 import com.ainvr.store.IdentityStore.Identity;
 import com.ainvr.store.IdentityStore.Sample;
+import com.ainvr.web.service.AiDetectService;
+import com.ainvr.web.service.CatRecognitionService;
 import com.ainvr.web.service.FaceRecognitionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +43,8 @@ class IdentityRecognitionWebTest {
     private IdentityStore identities;
     private EventStore events;
     private FaceRecognitionService face;
+    private CatRecognitionService cat;
+    private AiDetectService aiDetect;
     private AppSettingsStore settings;
     private MockMvc identityMvc;
     private MockMvc recognitionMvc;
@@ -66,12 +70,18 @@ class IdentityRecognitionWebTest {
                 "yunetReady", false, "sfaceReady", false,
                 "downloading", false, "modelsDir", dir.resolve("models").toString()));
         Mockito.when(face.startModelDownload()).thenReturn(false);
+        cat = Mockito.mock(CatRecognitionService.class);
+        Mockito.when(cat.status()).thenReturn(Map.of(
+                "catReady", false, "catDownloading", false,
+                "catModelUrl", "", "catDownloadProgress", 0));
+        Mockito.when(cat.startModelDownload()).thenReturn(false);
+        aiDetect = Mockito.mock(AiDetectService.class);
         identityMvc = MockMvcBuilders.standaloneSetup(
-                        new IdentityController(identities, events, face))
+                        new IdentityController(identities, events, face, cat, aiDetect))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
         recognitionMvc = MockMvcBuilders.standaloneSetup(
-                        new RecognitionController(face, settings))
+                        new RecognitionController(face, cat, settings))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }
@@ -81,6 +91,7 @@ class IdentityRecognitionWebTest {
         recognitionMvc.perform(get("/api/ai/recognition/config"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.periodicSec").value(0))
                 .andExpect(jsonPath("$.threshold").value(0.55));
 
         recognitionMvc.perform(put("/api/ai/recognition/config")
@@ -95,6 +106,17 @@ class IdentityRecognitionWebTest {
         recognitionMvc.perform(put("/api/ai/recognition/config")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"threshold\":0.99}"))
+                .andExpect(status().isBadRequest());
+
+        recognitionMvc.perform(put("/api/ai/recognition/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"periodicSec\":30}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.periodicSec").value(30));
+        assertTrue(new AppSettingsStore(dir).recognitionSettings().periodicSec() == 30);
+        recognitionMvc.perform(put("/api/ai/recognition/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"periodicSec\":4000}"))
                 .andExpect(status().isBadRequest());
     }
 

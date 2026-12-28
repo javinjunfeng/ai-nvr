@@ -55,6 +55,21 @@ class SnapshotArchiveServiceTest {
     }
 
     @Test
+    void archivePathCarriesSanitizedIdentityName() {
+        long ts = java.time.LocalDateTime.of(2026, 11, 20, 12, 34, 56)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        EventStore.AlarmEvent e = new EventStore.AlarmEvent(43L, "did", "客厅", "person",
+                "info", "识别到 爸爸", 0.5, "20261120/43.jpg", ts, false, null,
+                List.of(Map.of("type", "person", "identityName", "爸爸/小猫",
+                        "identityId", "x", "identityKind", "person", "known", true)),
+                0);
+        Path p = SnapshotArchiveService.expectedArchivePath(Path.of("/arch"), e);
+        assertTrue(p.getFileName().toString().endsWith("-43-person-爸爸_小猫.jpg"),
+                "文件名应携带规整后的身份名：" + p);
+        assertEquals("爸爸_小猫", SnapshotArchiveService.identityFilePart("爸爸/小猫"));
+    }
+
+    @Test
     void archiveCopiesSnapshotIntoLayout() throws Exception {
         Path data = tmp.resolve("data");
         Path arch = tmp.resolve("archive");

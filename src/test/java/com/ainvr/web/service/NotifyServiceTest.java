@@ -134,6 +134,25 @@ class NotifyServiceTest {
     }
 
     @Test
+    void webhookPayloadCarriesIdentityFields() {
+        List<Map<String, Object>> dets = List.of(Map.of(
+                "type", "person", "label", "face", "score", 0.9,
+                "identityId", "id-1", "identityName", "爸爸",
+                "identityKind", "person", "known", true, "identityScore", 0.91));
+        EventStore.AlarmEvent e = events.add("did-1", "客厅摄像头", "person", "info",
+                "识别到 爸爸", 0.5, null, dets);
+        Map<String, Object> payload = service.webhookPayload(e);
+        assertTrue(payload.containsKey("identities"));
+        assertTrue(payload.get("identityNames") instanceof List<?> names && names.contains("爸爸"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> ids = (List<Map<String, Object>>) payload.get("identities");
+        assertEquals("id-1", ids.get(0).get("id"));
+        assertEquals("爸爸", ids.get(0).get("name"));
+        assertEquals("person", ids.get(0).get("kind"));
+        assertEquals(true, ids.get(0).get("known"));
+    }
+
+    @Test
     void webhookRetriesThenFails() {
         hookStatus.set(500);
         NotificationSettings c = cfg(new NotificationSettings(true, List.of(),

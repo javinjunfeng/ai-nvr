@@ -125,6 +125,42 @@ class EventsWebTest {
     }
 
     @Test
+    void identityFilterFacetsAndClear() throws Exception {
+        List<java.util.Map<String, Object>> withDad = List.of(java.util.Map.of(
+                "type", "person", "label", "face", "score", 0.9,
+                "identityId", "id-dad", "identityName", "爸爸",
+                "identityKind", "person", "known", true, "identityScore", 0.88));
+        List<java.util.Map<String, Object>> withCat = List.of(java.util.Map.of(
+                "type", "pet", "label", "cat", "score", 0.8,
+                "identityId", "", "identityName", "未知猫",
+                "identityKind", "cat", "known", false, "identityScore", 0.31));
+        store.add("d1", "客厅", "person", "info", "识别到 爸爸", 0.9, JPEG, withDad);
+        store.add("d1", "客厅", "pet", "info", "检测到宠物", 0.8, JPEG, withCat);
+
+        mvc.perform(get("/api/events").param("identity", "爸爸"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.list[0].identityNames[0]").value("爸爸"))
+                .andExpect(jsonPath("$.list[0].identities[0].id").value("id-dad"))
+                .andExpect(jsonPath("$.facets.byIdentity.爸爸").value(1));
+        mvc.perform(get("/api/events").param("identity", "id-dad"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(1));
+        mvc.perform(get("/api/events").param("identity", "未知猫"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.list[0].type").value("pet"));
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/api/events/clear")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirm\":\"CLEAR\",\"identity\":\"未知猫\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deleted").value(1))
+                .andExpect(jsonPath("$.remaining").value(1));
+    }
+
+    @Test
     void deleteAndUnknownIdsReturn404() throws Exception {
         store.add("d1", "客厅", "motion", "info", "a", 0.2, null, List.of());
         mvc.perform(delete("/api/events/1"))

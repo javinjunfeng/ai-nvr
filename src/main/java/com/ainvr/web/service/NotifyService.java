@@ -115,7 +115,9 @@ public class NotifyService {
         if (!deliverable(cfg, e)) {
             return null;
         }
-        String subject = "[aiNVR] " + e.deviceName() + "：" + e.title();
+        String identitySummary = EventIdentities.summary(e);
+        String subject = "[aiNVR] " + e.deviceName() + "：" + e.title()
+                + (identitySummary.isBlank() ? "" : "（" + identitySummary + "）");
         String body = renderBody(e);
         StringBuilder results = new StringBuilder();
 
@@ -167,6 +169,15 @@ public class NotifyService {
         payload.put("score", e.score());
         payload.put("createdAt", e.createdAt());
         payload.put("snapshot", e.snapshot());
+        var identities = EventIdentities.list(e);
+        if (!identities.isEmpty()) {
+            java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
+            for (EventIdentities.Item it : identities) {
+                list.add(it.toMap());
+            }
+            payload.put("identities", list);
+            payload.put("identityNames", EventIdentities.names(e));
+        }
         return payload;
     }
 
@@ -254,6 +265,10 @@ public class NotifyService {
         sb.append("设备：").append(e.deviceName()).append("（").append(e.did()).append("）\n");
         sb.append("事件：").append(e.title()).append("\n");
         sb.append("类型：").append(e.type()).append("  级别：").append(e.level()).append("\n");
+        String identities = EventIdentities.summary(e);
+        if (!identities.isBlank()) {
+            sb.append("身份：").append(identities).append("\n");
+        }
         if (e.score() > 0) {
             sb.append("变化评分：").append(String.format("%.3f", e.score())).append("\n");
         }

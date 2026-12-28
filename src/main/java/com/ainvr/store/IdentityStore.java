@@ -83,7 +83,13 @@ public class IdentityStore {
 
     public synchronized Identity create(String name, String kind) {
         String clean = requireName(name);
-        String k = kind == null || kind.isBlank() ? "person" : kind.trim();
+        String k = kind == null || kind.isBlank() ? "person" : kind.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("pet".equals(k) || "animal".equals(k) || "猫".equals(k)) {
+            k = "cat";
+        }
+        if (!"person".equals(k) && !"cat".equals(k)) {
+            throw new IllegalArgumentException("kind 仅支持 person 或 cat");
+        }
         String id = "p-" + shortId();
         long now = System.currentTimeMillis();
         Identity rec = new Identity(id, clean, k, true, null, List.of(), now, now);
@@ -208,6 +214,15 @@ public class IdentityStore {
      * 达到 margin 才判定为已知身份，否则返回未知。
      */
     public synchronized MatchResult match(float[] embedding, double defaultThreshold, double margin) {
+        return match(embedding, defaultThreshold, margin, null);
+    }
+
+    /**
+     * 与身份库比对：可按 kind 限定（person / cat）；每个身份取其样本最大余弦相似度；
+     * top1 达到阈值且领先 top2 达到 margin 才判定为已知身份，否则返回未知。
+     */
+    public synchronized MatchResult match(float[] embedding, double defaultThreshold, double margin,
+                                          String kind) {
         if (embedding == null || embedding.length == 0) {
             return MatchResult.unknown(0, 0, defaultThreshold);
         }
@@ -219,6 +234,9 @@ public class IdentityStore {
         double secondScore = -1;
         for (Identity id : identities.values()) {
             if (!id.enabled() || id.samples().isEmpty()) {
+                continue;
+            }
+            if (kind != null && !kind.equals(id.kind())) {
                 continue;
             }
             double score = -1;
@@ -251,6 +269,16 @@ public class IdentityStore {
             return new MatchResult(true, bestId, bestName, top, second, bestThreshold);
         }
         return MatchResult.unknown(top, second, bestThreshold);
+    }
+
+    /** 某类身份（person / cat）是否已存在启用且带样本的身份。 */
+    public synchronized boolean hasKind(String kind) {
+        for (Identity id : identities.values()) {
+            if (id.enabled() && !id.samples().isEmpty() && kind.equals(id.kind())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 余弦相似度（两个向量均已归一化）。 */
