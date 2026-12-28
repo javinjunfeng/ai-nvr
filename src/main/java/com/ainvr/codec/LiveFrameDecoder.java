@@ -91,6 +91,8 @@ public final class LiveFrameDecoder {
     private AVPacket jpegPkt;
     private SwsContext jpegSws;
     private int jpegSrcW, jpegSrcH, jpegSrcFmt, jpegOutW, jpegOutH;
+    /** 复用同一编码器上下文时 pts 必须严格递增，否则 FFmpeg 报 Invalid pts 并拒绝送帧。 */
+    private long jpegPts;
 
     public LiveFrameDecoder(long minIntervalMs, int maxWidth) {
         this.minIntervalMs = Math.max(50L, minIntervalMs);
@@ -216,7 +218,7 @@ public final class LiveFrameDecoder {
         if (rc < 0) {
             throw new IllegalStateException("像素格式转换失败：" + ffmpegError(rc));
         }
-        jpegDst.pts(0);
+        jpegDst.pts(jpegPts++);
         rc = avcodec_send_frame(jpegEnc, jpegDst);
         if (rc < 0) {
             throw new IllegalStateException("MJPEG 送帧失败：" + ffmpegError(rc));
@@ -303,6 +305,7 @@ public final class LiveFrameDecoder {
             jpegSrcFmt = srcFmt;
             jpegOutW = outW;
             jpegOutH = outH;
+            jpegPts = 0;
         } catch (RuntimeException e) {
             if (sws != null) {
                 sws_freeContext(sws);
