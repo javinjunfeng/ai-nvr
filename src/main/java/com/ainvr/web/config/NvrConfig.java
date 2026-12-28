@@ -4,7 +4,9 @@ import com.ainvr.hub.StreamHub;
 import com.ainvr.hub.CameraConnector;
 import com.ainvr.rtsp.RtspServer;
 import com.ainvr.store.AppSettingsStore;
+import com.ainvr.store.ClipStore;
 import com.ainvr.store.EventStore;
+import com.ainvr.store.IdentityStore;
 import com.ainvr.store.RecordingStateStore;
 import com.ainvr.store.SessionStore;
 import org.springframework.context.annotation.Bean;
@@ -36,6 +38,18 @@ public class NvrConfig {
     @Bean
     public EventStore eventStore() {
         return new EventStore();
+    }
+
+    /** 事件独立成片库：启动时重放 events/clips.jsonl。 */
+    @Bean
+    public ClipStore clipStore() {
+        return new ClipStore();
+    }
+
+    /** 身份库：家庭成员人脸特征与样本缩略图。 */
+    @Bean
+    public IdentityStore identityStore() {
+        return new IdentityStore();
     }
 
     @Bean(destroyMethod = "shutdown")

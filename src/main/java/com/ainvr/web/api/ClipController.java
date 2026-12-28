@@ -1,0 +1,134 @@
+package com.ainvr.web.api;
+
+import com.ainvr.store.AppSettingsStore;
+import com.ainvr.store.ClipSettings;
+import com.ainvr.web.service.EventClipService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 事件独立成片接口（v2.4.0）。
+ *
+ * <ul>
+ *   <li>{@code GET /api/events/{id}/clip/status}：查询成片状态</li>
+ *   <li>{@code POST /api/events/{id}/clip}：按需生成 / 重新生成</li>
+ *   <li>{@code GET /api/events/{id}/clip}：播放 / 下载已就绪片段</li>
+ *   <li>{@code DELETE /api/events/{id}/clip}：删除片段</li>
+ *   <li>{@code GET/PUT /api/events/clip/config}：成片参数（开关/自动/前摇/后延/容量）</li>
+ * </ul>
+ */
+@RestController
+@RequestMapping("/api")
+public class ClipController {
+
+    private static final Logger log = LoggerFactory.getLogger(ClipController.class);
+
+    private final EventClipService clipService;
+    private final AppSettingsStore settingsStore;
+
+    public ClipController(EventClipService clipService, AppSettingsStore settingsStore) {
+        this.clipService = clipService;
+        this.settingsStore = settingsStore;
+    }
+
+    @GetMapping("/events/{id}/clip/status")
+    public Map<String, Object> status(@PathVariable long id) {
+        return clipService.statusMap(id);
+    }
+
+    public record ClipRequest(Integer preSec, Integer postSec, Boolean force) {
+    }
+
+    @PostMapping("/events/{id}/clip")
+    public Map<String, Object> create(@PathVariable long id,
+                                      @RequestBody(required = false) ClipRequest req) {
+        boolean force = req != null && Boolean.TRUE.equals(req.force());
+        return clipService.requestClip(id, req == null ? null : req.preSec(),
+                req == null ? null : req.postSec(), force);
+    }
+
+    @GetMapping("/events/{id}/clip")
+    public ResponseEntity<StreamingResponseBody> download(@PathVariable long id) {
+        File file = clipService.readyFile(id);
+        if (file == null) {
+            throw ApiException.notFound("事件片段尚未生成或已过期，请先生成");
+        }
+        long length = file.length();
+        String filename = "ainvr-event-" + id + "-clip.mp4";
+        StreamingResponseBody body = out -> {
+            try (java.io.InputStream in = Files.newInputStream(file.toPath())) {
+                in.transferTo(out);
+                out.flush();
+            } catch (IOException e) {
+                log.debug("事件片段下载中断 id={}：{}", id, e.toString());
+            }
+        };
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("video/mp4"))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "inline; filename*=UTF-8''" + URLEncoder.encode(filename, StandardCharsets.UTF_8))
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .contentLength(length)
+                .body(body);
+    }
+
+    @DeleteMapping("/events/{id}/clip")
+    public Map<String, Object> delete(@PathVariable long id) {
+        boolean deleted = clipService.deleteClip(id);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("deleted", deleted);
+        return m;
+    }
+
+    @GetMapping("/events/clip/config")
+    public ClipSettings config() {
+        return settingsStore.clipSettings();
+    }
+
+    public record ClipConfigRequest(Boolean enabled, Boolean auto, Integer preSec,
+                                    Integer postSec, Integer maxTotalMB) {
+    }
+
+    @PutMapping("/events/clip/config")
+    public ClipSettings updateConfig(@RequestBody(required = false) ClipConfigRequest req) {
+        ClipSettings cur = settingsStore.clipSettings();
+        ClipSettings next = new ClipSettings(
+                req == null || req.enabled() == null ? cur.enabled() : req.enabled(),
+                req == null || req.auto() == null ? cur.auto() : req.auto(),
+                req == null || req.preSec() == null ? cur.preSec() : req.preSec(),
+                req == null || req.postSec() == null ? cur.postSec() : req.postSec(),
+                req == null || req.maxTotalMB() == null ? cur.maxTotalMB() : req.maxTotalMB());
+        if (req != null && req.preSec() != null && (req.preSec() < 0 || req.preSec() > 60)) {
+            throw ApiException.badRequest("preSec 必须在 0..60 秒之间");
+        }
+        if (req != null && req.postSec() != null && (req.postSec() < 5 || req.postSec() > 120)) {
+            throw ApiException.badRequest("postSec 必须在 5..120 秒之间");
+        }
+        if (req != null && req.maxTotalMB() != null
+                && (req.maxTotalMB() < 100 || req.maxTotalMB() > 102400)) {
+            throw ApiException.badRequest("maxTotalMB 必须在 100..102400 MB 之间");
+        }
+        settingsStore.saveClipSettings(next);
+        return settingsStore.clipSettings();
+    }
+}

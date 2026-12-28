@@ -1,5 +1,7 @@
 package com.ainvr.web.api;
 
+import com.ainvr.store.ClipStore;
+import com.ainvr.store.ClipStore.ClipRecord;
 import com.ainvr.store.EventStore;
 import com.ainvr.store.EventStore.AlarmEvent;
 import com.ainvr.store.EventStore.Filter;
@@ -56,33 +58,120 @@ public class EventsController {
 
     private final EventStore store;
     private final SnapshotArchiveService archiveService;
+    private final ClipStore clipStore;
 
-    public EventsController(EventStore store, SnapshotArchiveService archiveService) {
+    public EventsController(EventStore store, SnapshotArchiveService archiveService,
+                            ClipStore clipStore) {
         this.store = store;
         this.archiveService = archiveService;
+        this.clipStore = clipStore;
     }
 
-    /** 倒序分页查询，支持设备 / 类型 / 已处理 / 日期 / 时间区间筛选。 */
+    /**
+     * 倒序分页查询，支持设备 / 单类型 / 多类型 / 已处理 / 日期 / 时间区间 /
+     * 关键词 / 有快照 / 有独立成片 筛选与排序，并返回 facets 计数。
+     */
     @GetMapping("/events")
     public Map<String, Object> list(@RequestParam(name = "did", required = false) String did,
                                     @RequestParam(name = "type", required = false) String type,
+                                    @RequestParam(name = "types", required = false) String types,
                                     @RequestParam(name = "handled", required = false) Boolean handled,
                                     @RequestParam(name = "date", required = false) String date,
                                     @RequestParam(name = "fromMs", required = false) Long fromMs,
                                     @RequestParam(name = "toMs", required = false) Long toMs,
+                                    @RequestParam(name = "q", required = false) String q,
+                                    @RequestParam(name = "hasSnapshot", required = false) Boolean hasSnapshot,
+                                    @RequestParam(name = "hasClip", required = false) String hasClip,
+                                    @RequestParam(name = "sort", defaultValue = "time_desc") String sort,
                                     @RequestParam(name = "limit", defaultValue = "20") int limit,
                                     @RequestParam(name = "offset", defaultValue = "0") int offset) {
-        Page page = store.list(Filter.of(did, type, handled, date, fromMs, toMs, limit, offset));
-        List<Map<String, Object>> items = new ArrayList<>();
-        for (AlarmEvent e : page.items()) {
-            items.add(present(e));
+        Filter f = Filter.search(did, type, parseTypes(types), handled, date,
+                fromMs, toMs, q, hasSnapshot, sort, limit, offset);
+        List<AlarmEvent> matched = store.filter(f);
+        Boolean clipWanted = parseBoolish(hasClip);
+        if (clipWanted != null) {
+            List<AlarmEvent> filtered = new ArrayList<>();
+            for (AlarmEvent e : matched) {
+                if (isClipReady(e.id()) == clipWanted) {
+                    filtered.add(e);
+                }
+            }
+            matched = filtered;
         }
+        int total = matched.size();
+        int lim = Math.max(1, Math.min(200, limit));
+        int off = Math.max(0, offset);
+        List<Map<String, Object>> items = new ArrayList<>();
+        if (off < total) {
+            int end = Math.min(total, off + lim);
+            for (AlarmEvent e : matched.subList(off, end)) {
+                items.add(present(e));
+            }
+        }
+        Map<String, Object> facets = facetsOf(matched);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("list", items);
-        m.put("total", page.total());
-        m.put("limit", limit);
-        m.put("offset", offset);
+        m.put("total", total);
+        m.put("limit", lim);
+        m.put("offset", off);
+        m.put("facets", facets);
         return m;
+    }
+
+    private static List<String> parseTypes(String types) {
+        List<String> out = new ArrayList<>();
+        if (types == null || types.isBlank()) {
+            return out;
+        }
+        for (String t : types.split(",")) {
+            String v = t.trim();
+            if (!v.isEmpty() && !out.contains(v)) {
+                out.add(v);
+            }
+        }
+        return out;
+    }
+
+    /** hasClip 参数兼容 true/false/1/0/ready/none；空白或非法返回 null（不过滤）。 */
+    private static Boolean parseBoolish(String v) {
+        if (v == null || v.isBlank()) {
+            return null;
+        }
+        String s = v.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("true".equals(s) || "1".equals(s) || "ready".equals(s)) {
+            return true;
+        }
+        if ("false".equals(s) || "0".equals(s) || "none".equals(s)) {
+            return false;
+        }
+        return null;
+    }
+
+    private boolean isClipReady(long eventId) {
+        return clipStore.get(eventId).map(ClipRecord::ready).orElse(false);
+    }
+
+    private Map<String, Object> facetsOf(List<AlarmEvent> matched) {
+        int unhandled = 0;
+        int withClip = 0;
+        Map<String, Integer> byType = new LinkedHashMap<>();
+        Map<String, Integer> byDid = new LinkedHashMap<>();
+        for (AlarmEvent e : matched) {
+            if (!e.handled()) {
+                unhandled++;
+            }
+            if (isClipReady(e.id())) {
+                withClip++;
+            }
+            byType.merge(e.type(), 1, Integer::sum);
+            byDid.merge(e.did(), 1, Integer::sum);
+        }
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("byType", byType);
+        f.put("byDid", byDid);
+        f.put("unhandled", unhandled);
+        f.put("withClip", withClip);
+        return f;
     }
 
     /** 首页概览聚合。 */
@@ -171,7 +260,8 @@ public class EventsController {
 
     /** v1.2.15 清空事件：条件全空为全量清空，否则只清当前筛选结果。 */
     public record ClearRequest(String confirm, String did, String type, Boolean handled,
-                               String date, Long fromMs, Long toMs) {
+                               String date, Long fromMs, Long toMs, List<String> types,
+                               String q, Boolean hasSnapshot, Boolean hasClip) {
     }
 
     /**
@@ -185,11 +275,21 @@ public class EventsController {
         if (req == null || !"CLEAR".equals(req.confirm())) {
             throw ApiException.badRequest("清空事件需要显式确认参数");
         }
-        Filter f = Filter.of(req.did(), req.type(), req.handled(), req.date(),
-                req.fromMs(), req.toMs(), 1, 0);
-        boolean all = f.did() == null && f.type() == null && f.handled() == null
-                && f.date() == null && f.fromMs() == null && f.toMs() == null;
-        int deleted = store.clearMatching(all ? null : f);
+        Filter f = Filter.search(req.did(), req.type(), req.types(), req.handled(), req.date(),
+                req.fromMs(), req.toMs(), req.q(), req.hasSnapshot(), "time_desc", 1, 0);
+        boolean all = !f.hasAnyCondition() && req.hasClip() == null;
+        int deleted;
+        if (req.hasClip() != null) {
+            List<Long> ids = new ArrayList<>();
+            for (AlarmEvent e : store.filter(f)) {
+                if (isClipReady(e.id()) == req.hasClip()) {
+                    ids.add(e.id());
+                }
+            }
+            deleted = store.deleteBatch(ids);
+        } else {
+            deleted = store.clearMatching(all ? null : f);
+        }
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("deleted", deleted);
         m.put("remaining", store.size());
@@ -243,7 +343,7 @@ public class EventsController {
                 .body(jpeg);
     }
 
-    private static Map<String, Object> present(AlarmEvent e) {
+    private Map<String, Object> present(AlarmEvent e) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", e.id());
         m.put("did", e.did());
@@ -259,6 +359,11 @@ public class EventsController {
         m.put("detections", e.detections());
         m.put("repeat", e.repeat());
         m.put("snapshotUrl", EventStore.snapshotUrl(e));
+        ClipRecord clip = clipStore.get(e.id()).orElse(null);
+        m.put("clipStatus", clip == null ? "none" : clip.status());
+        m.put("clipUrl", clip != null && clip.ready() ? "/api/events/" + e.id() + "/clip" : "");
+        m.put("clipDurationMs", clip == null ? 0L : clip.durationMs());
+        m.put("clipError", clip == null || clip.error() == null ? "" : clip.error());
         return m;
     }
 }

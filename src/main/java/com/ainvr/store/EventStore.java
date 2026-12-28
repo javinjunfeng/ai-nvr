@@ -76,11 +76,51 @@ public class EventStore {
 
     /** 列表筛选条件；{@code date} 为本地时区 yyyy-MM-dd，fromMs/toMs 为 epoch 毫秒。 */
     public record Filter(String did, String type, Boolean handled, String date,
-                         Long fromMs, Long toMs, int limit, int offset) {
+                         Long fromMs, Long toMs, List<String> types, String q,
+                         Boolean hasSnapshot, String sort, int limit, int offset) {
+        /** 旧 8 参数构造（兼容 v1.x 调用；无多类型 / 关键词 / 快照 / 排序条件）。 */
+        public Filter(String did, String type, Boolean handled, String date,
+                      Long fromMs, Long toMs, int limit, int offset) {
+            this(did, type, handled, date, fromMs, toMs, List.of(), null, null,
+                    null, limit, offset);
+        }
+
         public static Filter of(String did, String type, Boolean handled, String date,
                                 Long fromMs, Long toMs, int limit, int offset) {
             return new Filter(blankToNull(did), blankToNull(type), handled, blankToNull(date),
-                    fromMs, toMs, Math.max(1, Math.min(200, limit)), Math.max(0, offset));
+                    fromMs, toMs, List.of(), null, null, null,
+                    Math.max(1, Math.min(200, limit)), Math.max(0, offset));
+        }
+
+        /** 事件检索完整条件：多类型、关键词、有快照、排序。 */
+        public static Filter search(String did, String type, List<String> types, Boolean handled,
+                                    String date, Long fromMs, Long toMs, String q,
+                                    Boolean hasSnapshot, String sort, int limit, int offset) {
+            List<String> ts = new ArrayList<>();
+            if (types != null) {
+                for (String t : types) {
+                    String v = blankToNull(t);
+                    if (v != null && !ts.contains(v)) {
+                        ts.add(v);
+                    }
+                }
+            }
+            String s = blankToNull(q);
+            if (s != null) {
+                s = s.toLowerCase(java.util.Locale.ROOT);
+            }
+            return new Filter(blankToNull(did), blankToNull(type), handled, blankToNull(date),
+                    fromMs, toMs, List.copyOf(ts), s, hasSnapshot, blankToNull(sort),
+                    Math.max(1, Math.min(200, limit)), Math.max(0, offset));
+        }
+
+        /** 是否携带任何实质筛选条件（不含分页/排序）。 */
+        public boolean hasAnyCondition() {
+            return did != null || type != null || handled != null || date != null
+                    || fromMs != null || toMs != null
+                    || (types != null && !types.isEmpty())
+                    || (q != null && !q.isBlank())
+                    || hasSnapshot != null;
         }
 
         private static String blankToNull(String s) {
@@ -98,6 +138,8 @@ public class EventStore {
     private final LinkedHashMap<Long, AlarmEvent> events = new LinkedHashMap<>();
     /** 快照质量判定缓存：key = 绝对路径 + ":" + 文件体积，快照写入后不再变化。 */
     private final Map<String, Boolean> brokenCache = new java.util.HashMap<>();
+    /** 事件检索文本缓存（id → 小写拼接文本），新增/合并/精化/删除时失效。 */
+    private final Map<Long, String> searchTextCache = new java.util.HashMap<>();
     private long nextId = 1;
     private long lineCount = 0;
     /**
@@ -110,6 +152,12 @@ public class EventStore {
             new java.util.concurrent.CopyOnWriteArrayList<>();
     /** v2.3.1 AI 精化监听：motion → person/vehicle/pet 原位更新后触发（快照归档等下游用）。 */
     private final java.util.concurrent.CopyOnWriteArrayList<Consumer<AlarmEvent>> refineListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** 事件新增/合并/精化后的变化监听（事件成片等；与通知监听不同，合并路径也触发）。 */
+    private final java.util.concurrent.CopyOnWriteArrayList<Consumer<AlarmEvent>> changeListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** 事件删除监听（清理对应片段/归档等）。 */
+    private final java.util.concurrent.CopyOnWriteArrayList<Consumer<Long>> deleteListeners =
             new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public EventStore() {
@@ -169,7 +217,42 @@ public class EventStore {
                 log.warn("事件附加监听回调失败 id={}: {}", id, e.toString());
             }
         }
+        notifyChanged(event);
         return event;
+    }
+
+    /** 追加事件变化监听（新增/合并/精化均触发；监听方不得在回调内回调本类写方法）。 */
+    public void addChangeListener(Consumer<AlarmEvent> listener) {
+        if (listener != null) {
+            changeListeners.add(listener);
+        }
+    }
+
+    /** 追加事件删除监听（单条删除/批量/清空/过期清理均触发）。 */
+    public void addDeleteListener(Consumer<Long> listener) {
+        if (listener != null) {
+            deleteListeners.add(listener);
+        }
+    }
+
+    private void notifyChanged(AlarmEvent event) {
+        for (Consumer<AlarmEvent> l : changeListeners) {
+            try {
+                l.accept(event);
+            } catch (RuntimeException e) {
+                log.warn("事件变化监听回调失败 id={}: {}", event.id(), e.toString());
+            }
+        }
+    }
+
+    private void notifyDeleted(long id) {
+        for (Consumer<Long> l : deleteListeners) {
+            try {
+                l.accept(id);
+            } catch (RuntimeException e) {
+                log.warn("事件删除监听回调失败 id={}: {}", id, e.toString());
+            }
+        }
     }
 
     /** 注册新增事件监听（重复调用覆盖前者）；传 null 取消。供通知推送等出向通道使用。 */
@@ -234,7 +317,9 @@ public class EventStore {
                     rel, now, last.handled(), last.handledAt(), last.detections(),
                     last.repeat() + 1);
             events.put(merged.id(), merged);
+            invalidateSearchText(merged.id());
             append(Map.of("op", "add", "event", merged)); // 重放时同 id 后者覆盖
+            notifyChanged(merged);
             return merged;
         }
         return add(did, deviceName, "motion", "info", title, score, jpeg, List.of());
@@ -266,8 +351,10 @@ public class EventStore {
         if (e == null) {
             return false;
         }
+        searchTextCache.remove(id);
         deleteSnapshot(e.snapshot());
         append(Map.of("op", "delete", "id", id));
+        notifyDeleted(id);
         return true;
     }
 
@@ -289,6 +376,7 @@ public class EventStore {
                 old.createdAt(), old.handled(), old.handledAt(),
                 detections == null ? List.of() : List.copyOf(detections), old.repeat());
         events.put(id, updated);
+        invalidateSearchText(id);
         Map<String, Object> line = new LinkedHashMap<>();
         line.put("op", "refine");
         line.put("id", id);
@@ -302,6 +390,7 @@ public class EventStore {
                 log.warn("精化监听回调失败 id={}: {}", id, e.toString());
             }
         }
+        notifyChanged(updated);
         return Optional.of(updated);
     }
 
@@ -369,8 +458,7 @@ public class EventStore {
      * 「清空当前筛选」口径一致。
      */
     public synchronized int clearMatching(Filter f) {
-        boolean all = f == null || (f.did() == null && f.type() == null && f.handled() == null
-                && f.date() == null && f.fromMs() == null && f.toMs() == null);
+        boolean all = f == null || !f.hasAnyCondition();
         List<AlarmEvent> doomed = new ArrayList<>();
         for (AlarmEvent e : events.values()) {
             if (all || matches(e, f)) {
@@ -395,7 +483,11 @@ public class EventStore {
             }
         }
         for (AlarmEvent e : doomed) {
+            searchTextCache.remove(e.id());
             deleteSnapshot(e.snapshot());
+        }
+        for (AlarmEvent e : doomed) {
+            notifyDeleted(e.id());
         }
     }
 
@@ -496,19 +588,37 @@ public class EventStore {
 
     /** 倒序（最新在前）分页查询。 */
     public synchronized Page list(Filter f) {
-        List<AlarmEvent> matched = new ArrayList<>();
-        for (AlarmEvent e : events.values()) {
-            if (matches(e, f)) {
-                matched.add(e);
-            }
-        }
-        matched.sort(Comparator.comparingLong(AlarmEvent::id).reversed());
+        List<AlarmEvent> matched = filter(f);
         int total = matched.size();
         if (f.offset() >= total || f.limit() <= 0) {
             return new Page(List.of(), total);
         }
         int end = Math.min(total, f.offset() + f.limit());
         return new Page(List.copyOf(matched.subList(f.offset(), end)), total);
+    }
+
+    /**
+     * 返回满足条件的全部事件（已排序，不分页）。事件量级 ≤ 2 万，内存扫描毫秒级；
+     * 供事件检索接口做 hasClip 过滤、facets 聚合与分页。
+     */
+    public synchronized List<AlarmEvent> filter(Filter f) {
+        List<AlarmEvent> matched = new ArrayList<>();
+        for (AlarmEvent e : events.values()) {
+            if (matches(e, f)) {
+                matched.add(e);
+            }
+        }
+        String sort = f == null ? null : f.sort();
+        if ("time_asc".equals(sort)) {
+            matched.sort(Comparator.comparingLong(AlarmEvent::createdAt)
+                    .thenComparingLong(AlarmEvent::id));
+        } else if ("score_desc".equals(sort)) {
+            matched.sort(Comparator.comparingDouble(AlarmEvent::score).reversed()
+                    .thenComparing(Comparator.comparingLong(AlarmEvent::id).reversed()));
+        } else {
+            matched.sort(Comparator.comparingLong(AlarmEvent::id).reversed());
+        }
+        return matched;
     }
 
     /** 首页概览所需聚合：总数 / 今日 / 未处理 / 按类型 / 按设备。 */
@@ -576,6 +686,11 @@ public class EventStore {
 
     public synchronized Optional<AlarmEvent> find(long id) {
         return Optional.ofNullable(events.get(id));
+    }
+
+    /** 当前事件 id 快照（供片段垃圾回收判断孤儿）。 */
+    public synchronized java.util.Set<Long> ids() {
+        return new java.util.HashSet<>(events.keySet());
     }
 
     public synchronized int size() {
@@ -709,17 +824,64 @@ public class EventStore {
     }
 
     /** 与分页查询、条件清空共用的匹配口径。 */
-    private static boolean matches(AlarmEvent e, Filter f) {
+    private boolean matches(AlarmEvent e, Filter f) {
         if (f == null) {
             return true;
         }
         if (f.did() != null && !f.did().equals(e.did())) return false;
         if (f.type() != null && !f.type().equals(e.type())) return false;
+        if (f.types() != null && !f.types().isEmpty() && !f.types().contains(e.type())) return false;
         if (f.handled() != null && f.handled() != e.handled()) return false;
         if (f.date() != null && !f.date().equals(dateOf(e.createdAt()))) return false;
         if (f.fromMs() != null && e.createdAt() < f.fromMs()) return false;
         if (f.toMs() != null && e.createdAt() > f.toMs()) return false;
+        if (f.hasSnapshot() != null) {
+            boolean has = e.snapshot() != null && !e.snapshot().isBlank();
+            if (f.hasSnapshot() != has) return false;
+        }
+        if (f.q() != null && !f.q().isBlank()) {
+            String text = searchTextOf(e);
+            for (String term : f.q().toLowerCase(java.util.Locale.ROOT).trim().split("\\s+")) {
+                if (!term.isEmpty() && !text.contains(term)) {
+                    return false;
+                }
+            }
+        }
         return true;
+    }
+
+    /** 事件可检索文本：标题/设备名/DID/类型/检测标签与置信度，全部小写。 */
+    private String searchTextOf(AlarmEvent e) {
+        String cached = searchTextCache.get(e.id());
+        if (cached != null) {
+            return cached;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(safe(e.title())).append(' ')
+                .append(safe(e.deviceName())).append(' ')
+                .append(safe(e.did())).append(' ')
+                .append(safe(e.type())).append(' ');
+        if (e.detections() != null) {
+            for (Map<String, Object> d : e.detections()) {
+                if (d == null) continue;
+                for (Object v : d.values()) {
+                    if (v != null) {
+                        sb.append(String.valueOf(v)).append(' ');
+                    }
+                }
+            }
+        }
+        String text = sb.toString().toLowerCase(java.util.Locale.ROOT);
+        searchTextCache.put(e.id(), text);
+        return text;
+    }
+
+    private static String safe(String s) {
+        return s == null ? "" : s;
+    }
+
+    private void invalidateSearchText(long id) {
+        searchTextCache.remove(id);
     }
 
     private Path snapshotFile(String rel) {

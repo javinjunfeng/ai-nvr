@@ -1,0 +1,205 @@
+package com.ainvr.web.api;
+
+import com.ainvr.store.ClipStore;
+import com.ainvr.store.EventStore;
+import com.ainvr.store.IdentityStore;
+import com.ainvr.store.IdentityStore.Identity;
+import com.ainvr.store.IdentityStore.Sample;
+import com.ainvr.web.service.FaceRecognitionService;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 家庭成员身份库接口（v2.5.0）：身份的增删改查、从上传图片/事件快照注册人脸样本。
+ */
+@RestController
+@RequestMapping("/api")
+public class IdentityController {
+
+    private final IdentityStore identities;
+    private final EventStore events;
+    private final FaceRecognitionService faceRecognition;
+
+    public IdentityController(IdentityStore identities, EventStore events,
+                              FaceRecognitionService faceRecognition) {
+        this.identities = identities;
+        this.events = events;
+        this.faceRecognition = faceRecognition;
+    }
+
+    @GetMapping("/identities")
+    public Map<String, Object> list() {
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (Identity id : identities.list()) {
+            list.add(present(id));
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("list", list);
+        m.put("total", list.size());
+        m.put("model", faceRecognition.status());
+        return m;
+    }
+
+    public record CreateRequest(String name, String kind) {
+    }
+
+    @PostMapping("/identities")
+    public Map<String, Object> create(@RequestBody(required = false) CreateRequest req) {
+        try {
+            Identity id = identities.create(req == null ? null : req.name(),
+                    req == null ? null : req.kind());
+            return present(id);
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest(e.getMessage());
+        }
+    }
+
+    public record UpdateRequest(String name, Boolean enabled, Double threshold) {
+    }
+
+    @PutMapping("/identities/{id}")
+    public Map<String, Object> update(@PathVariable String id,
+                                      @RequestBody(required = false) UpdateRequest req) {
+        try {
+            Identity updated = identities.update(id,
+                            req == null ? null : req.name(),
+                            req == null ? null : req.enabled(),
+                            req == null ? null : req.threshold())
+                    .orElseThrow(() -> ApiException.notFound("身份不存在：" + id));
+            return present(updated);
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest(e.getMessage());
+        }
+    }
+
+    @DeleteMapping("/identities/{id}")
+    public Map<String, Object> delete(@PathVariable String id) {
+        if (!identities.delete(id)) {
+            throw ApiException.notFound("身份不存在：" + id);
+        }
+        return Map.of("deleted", id);
+    }
+
+    public record SampleRequest(String imageBase64, Long eventId) {
+    }
+
+    /** 添加识别样本：优先使用 eventId 对应的事件快照，否则解码 imageBase64。 */
+    @PostMapping("/identities/{id}/samples")
+    public Map<String, Object> addSample(@PathVariable String id,
+                                         @RequestBody(required = false) SampleRequest req) {
+        if (identities.get(id).isEmpty()) {
+            throw ApiException.notFound("身份不存在：" + id);
+        }
+        if (req == null) {
+            throw ApiException.badRequest("缺少样本图片来源");
+        }
+        byte[] jpeg;
+        String source;
+        if (req.eventId() != null) {
+            try {
+                jpeg = events.snapshot(req.eventId());
+            } catch (Exception e) {
+                throw new ApiException(500, "读取事件快照失败：" + e.getMessage());
+            }
+            if (jpeg == null || jpeg.length == 0) {
+                throw ApiException.notFound("该事件没有可用快照：id=" + req.eventId());
+            }
+            source = "event#" + req.eventId();
+        } else if (req.imageBase64() != null && !req.imageBase64().isBlank()) {
+            jpeg = decodeBase64Image(req.imageBase64());
+            source = "upload";
+        } else {
+            throw ApiException.badRequest("请提供 imageBase64 或 eventId");
+        }
+        FaceRecognitionService.EnrollResult r = faceRecognition.enroll(id, jpeg, source);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("ok", true);
+        m.put("sampleId", r.sample().id());
+        m.put("faceCount", r.faceCount());
+        m.put("faceScore", Math.round(r.faceScore() * 1000) / 1000.0);
+        m.put("identity", present(identities.get(id).orElseThrow()));
+        return m;
+    }
+
+    @DeleteMapping("/identities/{id}/samples/{sampleId}")
+    public Map<String, Object> removeSample(@PathVariable String id,
+                                            @PathVariable String sampleId) {
+        if (!identities.removeSample(id, sampleId)) {
+            throw ApiException.notFound("样本不存在");
+        }
+        return Map.of("deleted", sampleId, "identity", present(identities.get(id).orElse(null)));
+    }
+
+    @GetMapping("/identities/{id}/samples/{sampleId}/thumb")
+    public ResponseEntity<byte[]> thumb(@PathVariable String id, @PathVariable String sampleId) {
+        byte[] jpeg = identities.sampleThumb(id, sampleId);
+        if (jpeg == null) {
+            throw ApiException.notFound("样本缩略图不存在");
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_JPEG)
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .contentLength(jpeg.length)
+                .body(jpeg);
+    }
+
+    private Map<String, Object> present(Identity id) {
+        if (id == null) {
+            return null;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id.id());
+        m.put("name", id.name());
+        m.put("kind", id.kind());
+        m.put("enabled", id.enabled());
+        m.put("threshold", id.threshold());
+        m.put("createdAt", id.createdAt());
+        m.put("updatedAt", id.updatedAt());
+        List<Map<String, Object>> samples = new ArrayList<>();
+        for (Sample s : id.samples()) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("id", s.id());
+            one.put("source", s.source());
+            one.put("createdAt", s.createdAt());
+            one.put("thumbUrl", "/api/identities/" + id.id() + "/samples/" + s.id() + "/thumb");
+            samples.add(one);
+        }
+        m.put("sampleCount", samples.size());
+        m.put("samples", samples);
+        return m;
+    }
+
+    private static byte[] decodeBase64Image(String raw) {
+        String s = raw.trim();
+        int comma = s.indexOf(',');
+        if (s.startsWith("data:") && comma > 0) {
+            s = s.substring(comma + 1);
+        }
+        try {
+            byte[] out = Base64.getMimeDecoder().decode(s);
+            if (out.length == 0) {
+                throw new IllegalArgumentException("empty");
+            }
+            return out;
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest("图片 Base64 内容无效");
+        }
+    }
+}

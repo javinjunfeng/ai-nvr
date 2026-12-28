@@ -69,6 +69,8 @@ public class AppSettingsStore {
     private static final String KEY_MOTION_EXCLUDE_ZONES = "motionExcludeZones";
     /** 事件通知推送（子对象，只存与默认值不同的项）。v1.2.19 新增。 */
     private static final String KEY_NOTIFY = "notify";
+    private static final String KEY_CLIP = "clip";
+    private static final String KEY_AI_RECOGNITION = "aiRecognition";
     /** v2.1.0 本地 AI 检测（子对象）：{enabled: bool, minScore: double}。 */
     private static final String KEY_AI = "ai";
     /** 双摄第二镜头按设备开关：{@code {did: true|false}}；未配置=按型号自动识别。 */
@@ -627,6 +629,80 @@ public class AppSettingsStore {
             m.remove(KEY_MOTION);
         } else {
             m.put(KEY_MOTION, sub);
+        }
+        persist(m);
+    }
+
+    // ===================== AI 身份识别（v2.5.0，默认关闭） =====================
+
+    /** 读取人员人脸识别配置；未配置时默认关闭。 */
+    @SuppressWarnings("unchecked")
+    public synchronized RecognitionSettings recognitionSettings() {
+        RecognitionSettings d = RecognitionSettings.DEFAULTS;
+        Object v = all().get(KEY_AI_RECOGNITION);
+        if (!(v instanceof Map<?, ?> raw)) {
+            return d;
+        }
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new RecognitionSettings(
+                bool(m, "enabled", d.enabled()),
+                doubleNum(m, "threshold", d.threshold()),
+                doubleNum(m, "margin", d.margin()),
+                intNum(m, "minFacePx", d.minFacePx()));
+    }
+
+    /** 保存人员人脸识别配置；与默认值相同的项不落盘。 */
+    public synchronized void saveRecognitionSettings(RecognitionSettings s) {
+        RecognitionSettings v = s == null ? RecognitionSettings.DEFAULTS : s;
+        RecognitionSettings d = RecognitionSettings.DEFAULTS;
+        Map<String, Object> m = all();
+        Map<String, Object> sub = new LinkedHashMap<>();
+        if (v.enabled() != d.enabled()) sub.put("enabled", v.enabled());
+        if (Double.compare(v.threshold(), d.threshold()) != 0) sub.put("threshold", v.threshold());
+        if (Double.compare(v.margin(), d.margin()) != 0) sub.put("margin", v.margin());
+        putIfChanged(sub, "minFacePx", v.minFacePx(), d.minFacePx());
+        if (sub.isEmpty()) {
+            m.remove(KEY_AI_RECOGNITION);
+        } else {
+            m.put(KEY_AI_RECOGNITION, sub);
+        }
+        persist(m);
+    }
+
+    // ===================== 事件独立成片 =====================
+
+    /** 读取事件成片设置；未配置或字段缺失时逐项回落到 {@link ClipSettings#DEFAULTS}。 */
+    @SuppressWarnings("unchecked")
+    public synchronized ClipSettings clipSettings() {
+        ClipSettings d = ClipSettings.DEFAULTS;
+        Object v = all().get(KEY_CLIP);
+        if (!(v instanceof Map<?, ?> raw)) {
+            return d;
+        }
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new ClipSettings(
+                bool(m, "enabled", d.enabled()),
+                bool(m, "auto", d.auto()),
+                intNum(m, "preSec", d.preSec()),
+                intNum(m, "postSec", d.postSec()),
+                intNum(m, "maxTotalMB", d.maxTotalMB()));
+    }
+
+    /** 保存事件成片设置；与默认值相同的项不落盘。 */
+    public synchronized void saveClipSettings(ClipSettings s) {
+        ClipSettings v = s == null ? ClipSettings.DEFAULTS : s;
+        ClipSettings d = ClipSettings.DEFAULTS;
+        Map<String, Object> m = all();
+        Map<String, Object> sub = new LinkedHashMap<>();
+        if (v.enabled() != d.enabled()) sub.put("enabled", v.enabled());
+        if (v.auto() != d.auto()) sub.put("auto", v.auto());
+        putIfChanged(sub, "preSec", v.preSec(), d.preSec());
+        putIfChanged(sub, "postSec", v.postSec(), d.postSec());
+        putIfChanged(sub, "maxTotalMB", v.maxTotalMB(), d.maxTotalMB());
+        if (sub.isEmpty()) {
+            m.remove(KEY_CLIP);
+        } else {
+            m.put(KEY_CLIP, sub);
         }
         persist(m);
     }

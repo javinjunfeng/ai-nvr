@@ -28,7 +28,9 @@ class EventsBatchWebTest {
     @BeforeEach
     void setUp() {
         store = new EventStore(dir);
-        mvc = MockMvcBuilders.standaloneSetup(new EventsController(store, new com.ainvr.web.service.SnapshotArchiveService(new com.ainvr.store.AppSettingsStore(dir), store)))
+        mvc = MockMvcBuilders.standaloneSetup(new EventsController(store,
+                        new com.ainvr.web.service.SnapshotArchiveService(new com.ainvr.store.AppSettingsStore(dir), store),
+                        new com.ainvr.store.ClipStore(dir)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
         for (int i = 0; i < 3; i++) {

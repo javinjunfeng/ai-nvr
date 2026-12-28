@@ -164,25 +164,33 @@
             <!-- v1.2.13 按摄像头分组：快捷标签（与下方设备下拉联动） -->
             <div class="cam-chips" id="evChips"></div>
             <div class="ev-filters">
+                <input type="search" id="evFilterQ" class="select ev-search" placeholder="搜索事件 / 设备 / 类型" aria-label="关键词搜索">
                 <select id="evFilterDid" class="select" aria-label="设备"><option value="">全部设备</option></select>
-                <select id="evFilterType" class="select" aria-label="类型">
-                    <option value="">全部类型</option>
-                    <option value="motion">运动侦测</option>
-                    <option value="record">自动录像</option>
-                    <option value="person">AI 人形检测</option>
-                    <option value="vehicle">AI 车辆检测</option>
-                    <option value="pet">AI 宠物检测</option>
-                    <option value="other">AI 其他目标</option>
-                    <option value="offline">设备离线</option>
-                    <option value="reconnect">设备重连</option>
-                    <option value="alarm">设备告警</option>
-                </select>
                 <select id="evFilterHandled" class="select" aria-label="处理状态">
                     <option value="">全部状态</option>
                     <option value="false">未处理</option>
                     <option value="true">已处理</option>
                 </select>
-                <input type="date" id="evFilterDate" class="select" aria-label="日期">
+                <select id="evFilterRange" class="select" aria-label="时间范围">
+                    <option value="">全部时间</option>
+                    <option value="today">今天</option>
+                    <option value="yesterday">昨天</option>
+                    <option value="7d">近 7 天</option>
+                    <option value="30d">近 30 天</option>
+                    <option value="custom">自定义日期</option>
+                </select>
+                <input type="date" id="evFilterFrom" class="select" aria-label="开始日期" hidden>
+                <input type="date" id="evFilterTo" class="select" aria-label="结束日期" hidden>
+                <select id="evFilterClip" class="select" aria-label="片段状态">
+                    <option value="">全部片段</option>
+                    <option value="true">有独立片段</option>
+                    <option value="false">无独立片段</option>
+                </select>
+                <select id="evFilterSort" class="select" aria-label="排序">
+                    <option value="time_desc">最新优先</option>
+                    <option value="time_asc">最早优先</option>
+                    <option value="score_desc">分数最高</option>
+                </select>
                 <button class="btn soft" id="btnEvReset" type="button">重置</button>
                 <!-- v2.3.1 危险/低频清理动作收进「更多」，常驻工具条只留批量操作 -->
                 <details class="ev-more-actions">
@@ -194,6 +202,19 @@
                     </div>
                 </details>
             </div>
+            <div class="ev-type-chips" id="evTypeChips" role="group" aria-label="事件类型">
+                <button class="chip active" data-evtype="" type="button">全部类型</button>
+                <button class="chip" data-evtype="motion" type="button">画面变动</button>
+                <button class="chip" data-evtype="person" type="button">AI 人形</button>
+                <button class="chip" data-evtype="vehicle" type="button">AI 车辆</button>
+                <button class="chip" data-evtype="pet" type="button">AI 宠物</button>
+                <button class="chip" data-evtype="other" type="button">AI 其他</button>
+                <button class="chip" data-evtype="record" type="button">自动录像</button>
+                <button class="chip" data-evtype="offline" type="button">设备离线</button>
+                <button class="chip" data-evtype="reconnect" type="button">设备重连</button>
+                <button class="chip" data-evtype="alarm" type="button">设备告警</button>
+            </div>
+            <div class="muted small" id="evSummary"></div>
             <div class="rec-toolbar ev-toolbar">
                 <label class="ev-selall"><input type="checkbox" id="evSelAll" aria-label="全选本页"> 全选本页</label>
                 <span class="rec-selinfo" id="evSelInfo">勾选事件后可批量标记或删除</span>
@@ -429,6 +450,16 @@
                     <label>事件前摇预录（秒，0～30，0=关闭；从运动发生前开始录像）</label>
                     <div class="set-edit"><input type="number" id="setPreRoll" min="0" max="30" step="1">
                         <span class="muted small">默认 15 秒，触发后自动从关键帧回灌</span></div>
+                    <label class="ev-switch"><input type="checkbox" id="setClipEnabled"> 事件独立成片（默认关闭；开启后可把事件前后合并为单个 MP4，事件卡片可直接播放/下载）</label>
+                    <label class="ev-switch"><input type="checkbox" id="setClipAuto"> 运动事件结束后自动生成片段（需已有录像）</label>
+                    <label>片段前摇 / 后延（秒） / 片段总容量上限（MB）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setClipPre" min="0" max="60" step="1">
+                        <input type="number" id="setClipPost" min="5" max="120" step="5">
+                        <input type="number" id="setClipMaxMB" min="100" max="102400" step="100">
+                        <button class="btn" id="btnSaveClip" type="button">保存成片设置</button>
+                    </div>
+                    <p class="muted small" id="setClipHint">片段依赖录像（持续录像或运动自动录像）；无录像时按需生成会提示无录像。超出容量从最旧片段开始清理，事件删除时片段一并删除。</p>
                     <label class="ev-switch"><input type="checkbox" id="setMotionSchedule"> 仅在指定时段侦测（如仅夜间；支持跨午夜）</label>
                     <div class="set-edit" id="setMotionScheduleRow" hidden>
                         <input type="time" id="setMotionActiveStart" step="60">
@@ -681,6 +712,19 @@
                         <button class="btn" id="btnAiDownload" type="button">下载模型</button>
                     </div>
                     <p class="muted small" id="aiModelHint"></p>
+                    <hr class="set-sep">
+                    <h4>家庭成员人脸识别（默认关闭）</h4>
+                    <p class="muted small">对运动事件中的人形目标做人脸检测与身份匹配（YuNet + SFace，本地离线，模型约 38MB 按需下载）。命中家庭成员后，事件卡片会显示姓名标签；陌生人显示「陌生人」。不上传云端。</p>
+                    <div class="set-edit">
+                        <label class="ev-switch inline"><input type="checkbox" id="setFaceRecEnabled"> 启用人脸身份识别</label>
+                        <input type="number" id="setFaceThreshold" min="0.30" max="0.90" step="0.01" title="相似度阈值（默认 0.55）">
+                        <input type="number" id="setFaceMargin" min="0" max="0.30" step="0.01" title="与第二名的间隔（默认 0.05）">
+                        <button class="btn primary" id="btnSaveFaceRec" type="button">保存</button>
+                        <button class="btn" id="btnFaceRecModels" type="button">下载人脸模型</button>
+                        <button class="btn" id="btnOpenIdentities" type="button">身份库</button>
+                    </div>
+                    <p class="muted small" id="setFaceRecHint"></p>
+                    <p class="muted small" id="faceModelState"></p>
                 </div>
                 <div class="set-card set-card-wide" id="backupCard" data-sgroup="security">
                     <h3>备份与恢复</h3>
@@ -1068,6 +1112,51 @@
                 <button class="btn primary" id="btnEvSnapshotReplay" type="button">跳转回放该时刻</button>
                 <button class="btn" id="btnEvSnapshotExport" type="button" title="导出事件前后约 35 秒的单个连续视频">导出视频</button>
                 <button class="btn" id="evSnapshotCloseBtn" type="button">关闭</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- v2.5.0 家庭成员身份库 -->
+<div class="modal-mask" id="identityModal" hidden>
+    <div class="modal ev-snapshot-modal">
+        <div class="modal-head">
+            <span>家庭成员身份库</span>
+            <button class="modal-x" id="identityClose" aria-label="关闭身份库">×</button>
+        </div>
+        <div class="modal-body">
+            <div class="set-edit">
+                <input type="text" id="identityNewName" maxlength="32" placeholder="输入姓名（如：爸爸）">
+                <button class="btn primary" id="btnIdentityCreate" type="button">新建身份</button>
+                <button class="btn" id="identityReload" type="button">刷新</button>
+            </div>
+            <p class="muted small" id="identityHint">创建身份后，可上传照片或从监控事件快照选图作为识别样本（每张图片自动检测人脸并保存特征）。</p>
+            <div id="identityList" class="identity-list"></div>
+            <hr class="set-sep">
+            <h4>从监控图片加入身份</h4>
+            <p class="muted small">选择身份后，勾选下面最近带快照的事件（来自监控画面），点击加入；每张图片会作为一个识别样本。</p>
+            <div class="set-edit">
+                <select id="identityPickSelect" class="select"></select>
+                <button class="btn primary" id="btnIdentityEnrollSelected" type="button">加入所选事件</button>
+            </div>
+            <div id="identityEventPick" class="identity-event-pick"></div>
+        </div>
+    </div>
+</div>
+
+<!-- v2.4.0 事件独立成片播放 -->
+<div class="modal-mask" id="evClipModal" hidden>
+    <div class="modal ev-snapshot-modal">
+        <div class="modal-head">
+            <span id="evClipTitle">事件片段</span>
+            <button class="modal-x" id="evClipClose" aria-label="关闭片段">×</button>
+        </div>
+        <video id="evClipVideo" controls playsinline></video>
+        <p class="muted small" id="evClipHint">浏览器不支持 H.265 时可点下方下载后用本地播放器观看。</p>
+        <div class="modal-foot">
+            <div class="set-actions">
+                <a class="btn primary" id="evClipDownload" href="#" download>下载片段</a>
+                <button class="btn" id="evClipCloseBtn" type="button">关闭</button>
             </div>
         </div>
     </div>

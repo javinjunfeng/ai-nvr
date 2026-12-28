@@ -50,6 +50,8 @@
         // v2.3.1：全部设备视图下重置加载时默认折叠除第一组外的所有分组（降低长页滚动）；
         // 设置页 30 秒内重复进入不重新拉全量设置（降低切页卡顿）
         evCollapsePending: false, settingsLoadedAt: 0,
+        // v2.4.0 事件检索/独立成片：筛选 facets、片段轮询定时器、当前播放片段 id
+        evFacets: null, evClipTimer: null, evClipEventId: 0,
         // v1.2.14：首页摄像头卡片的最近画面变动快照（did -> 事件数组 / id -> 事件 / 数据签名 / 跳转筛选）
         camRecent: {}, camRecentIndex: {}, camRecentSig: null, evPendingDid: '',
         // v1.2.8：PTZ 操作时临时切 JPEG 兼容帧，操作停止后自动切回 HLS
@@ -2119,6 +2121,238 @@
         }
     }
 
+    /* ---------- v2.5.0 家庭成员人脸识别设置 ---------- */
+    var faceRecPollTimer = null;
+
+    function faceRecModelText(r) {
+        if (r.downloading) {
+            var pct = r.downloadProgress != null && r.downloadProgress >= 0
+                ? r.downloadProgress + '%' : fmtModelBytes(r.downloadReceived);
+            return '人脸模型下载中… ' + pct;
+        }
+        var y = r.yunetReady ? 'YuNet 已就绪' : 'YuNet 未下载';
+        var s = r.sfaceReady ? 'SFace 已就绪' : 'SFace 未下载';
+        var text = y + ' · ' + s + '（目录：' + (r.modelsDir || '') + '）';
+        if (r.downloadError) text += ' · 上次下载失败：' + r.downloadError;
+        return text;
+    }
+
+    function renderFaceRec(r) {
+        if (!$('setFaceRecEnabled')) return;
+        $('setFaceRecEnabled').checked = !!r.enabled;
+        $('setFaceThreshold').value = r.threshold != null ? r.threshold : 0.55;
+        $('setFaceMargin').value = r.margin != null ? r.margin : 0.05;
+        var st = $('faceModelState');
+        if (st) st.textContent = faceRecModelText(r);
+        var hint = $('setFaceRecHint');
+        if (hint) {
+            hint.textContent = '默认关闭；需先下载人脸模型（约 38MB）并在「身份库」创建家庭成员样本。'
+                + '相似度阈值默认 0.55，间隔默认 0.05；识别结果写入事件身份标签。';
+        }
+        var btn = $('btnFaceRecModels');
+        if (btn) {
+            btn.disabled = !!r.downloading;
+            btn.textContent = r.downloading ? '下载中…'
+                : ((r.yunetReady && r.sfaceReady) ? '模型已就绪' : '下载人脸模型');
+        }
+        if (r.downloading && !faceRecPollTimer) {
+            faceRecPollTimer = setInterval(function () { loadFaceRecSettings(); }, 1500);
+        } else if (!r.downloading && faceRecPollTimer) {
+            clearInterval(faceRecPollTimer);
+            faceRecPollTimer = null;
+        }
+    }
+
+    async function loadFaceRecSettings() {
+        if (!$('setFaceRecEnabled')) return;
+        try {
+            var r = await api('api/ai/recognition/config');
+            renderFaceRec(r || {});
+        } catch (e) {
+            if ($('faceModelState')) $('faceModelState').textContent = '读取人脸识别设置失败：' + e.message;
+        }
+    }
+
+    async function saveFaceRecSettings() {
+        var body = {
+            enabled: $('setFaceRecEnabled').checked,
+            threshold: Number($('setFaceThreshold').value),
+            margin: Number($('setFaceMargin').value)
+        };
+        try {
+            var r = await api('api/ai/recognition/config', {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            renderFaceRec(r || {});
+            toast('人脸识别设置已保存并立即生效', 'ok');
+        } catch (e) {
+            if (e.status === 401) { scheduleGateRelock(); return; }
+            toast('保存人脸识别设置失败：' + e.message, 'err');
+        }
+    }
+
+    async function downloadFaceModels() {
+        var btn = $('btnFaceRecModels');
+        if (btn) btn.disabled = true;
+        try {
+            var r = await api('api/ai/recognition/download-models', { method: 'POST' });
+            renderFaceRec(r || {});
+            toast('已开始下载人脸识别模型', 'ok');
+        } catch (e) {
+            toast('下载人脸模型失败：' + e.message, 'err');
+            loadFaceRecSettings();
+        }
+    }
+
+    /* ---------- v2.5.0 家庭成员身份库 ---------- */
+    var identityState = { list: [], events: [] };
+
+    function renderIdentities() {
+        var box = $('identityList');
+        var sel = $('identityPickSelect');
+        if (!box) return;
+        if (!identityState.list.length) {
+            box.innerHTML = '<div class="empty">尚未创建身份，请先在上方输入姓名并新建</div>';
+        } else {
+            box.innerHTML = identityState.list.map(function (id) {
+                var samples = (id.samples || []).map(function (s) {
+                    return '<span class="id-sample" title="' + esc(s.source || '') + '">' +
+                        '<img src="' + esc(withToken(snapFullUrl(s.thumbUrl))) + '" alt="样本">' +
+                        '<button type="button" data-id-sample-del="1" data-id="' + esc(id.id) +
+                        '" data-sample="' + esc(s.id) + '" title="删除样本">×</button></span>';
+                }).join('');
+                return '<div class="identity-row" data-identity="' + esc(id.id) + '">' +
+                    '<div class="identity-head"><b>' + esc(id.name) + '</b>' +
+                    '<span class="muted small">' + (id.sampleCount || 0) + ' 个样本</span>' +
+                    '<label class="btn tiny soft">上传照片<input type="file" accept="image/*" multiple data-id-upload="' +
+                    esc(id.id) + '" hidden></label>' +
+                    '<button class="btn tiny soft-danger" type="button" data-id-del="1" data-id="' + esc(id.id) + '">删除身份</button></div>' +
+                    '<div class="identity-samples">' + (samples || '<span class="muted small">暂无样本</span>') + '</div>' +
+                    '</div>';
+            }).join('');
+        }
+        if (sel) {
+            var cur = sel.value;
+            sel.innerHTML = identityState.list.map(function (id) {
+                return '<option value="' + esc(id.id) + '">' + esc(id.name) + '（' + (id.sampleCount || 0) + ' 样本）</option>';
+            }).join('');
+            if (cur && identityState.list.some(function (id) { return id.id === cur; })) {
+                sel.value = cur;
+            }
+        }
+        if ($('identityHint')) {
+            $('identityHint').textContent = identityState.list.length
+                ? '共 ' + identityState.list.length + ' 个身份；可上传本地照片，或从下方监控事件快照选图加入样本。'
+                : '尚未创建身份，请先输入姓名并新建。';
+        }
+    }
+
+    async function loadIdentities() {
+        try {
+            var r = await api('api/identities');
+            identityState.list = r.list || [];
+            renderIdentities();
+        } catch (e) {
+            toast('读取身份库失败：' + e.message, 'err');
+        }
+    }
+
+    async function loadIdentityEvents() {
+        var box = $('identityEventPick');
+        if (!box) return;
+        try {
+            var r = await api('api/events?hasSnapshot=true&limit=30&sort=time_desc');
+            identityState.events = r.list || [];
+            if (!identityState.events.length) {
+                box.innerHTML = '<div class="empty">暂无可用的监控事件快照</div>';
+                return;
+            }
+            box.innerHTML = identityState.events.map(function (e) {
+                return '<div class="identity-event-item">' +
+                    '<img src="' + esc(withToken(snapFullUrl(e.snapshotUrl))) + '" alt="事件快照" loading="lazy">' +
+                    '<label><input type="checkbox" class="identity-ev-check" value="' + e.id + '"> ' +
+                    esc(e.deviceName || e.did) + ' · ' + fmtTime(e.createdAt) + '</label></div>';
+            }).join('');
+        } catch (e) {
+            box.innerHTML = '<div class="empty">读取事件快照失败：' + esc(e.message) + '</div>';
+        }
+    }
+
+    async function openIdentityModal() {
+        if (!$('identityModal')) return;
+        $('identityModal').hidden = false;
+        await loadIdentities();
+        loadIdentityEvents();
+    }
+
+    function closeIdentityModal() {
+        if ($('identityModal')) $('identityModal').hidden = true;
+    }
+
+    async function createIdentity() {
+        var name = ($('identityNewName').value || '').trim();
+        if (!name) { toast('请输入姓名', 'err'); return; }
+        try {
+            await api('api/identities', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: name, kind: 'person' })
+            });
+            $('identityNewName').value = '';
+            toast('身份已创建，请上传照片或从事件选图', 'ok');
+            loadIdentities();
+        } catch (e) {
+            toast('创建身份失败：' + e.message, 'err');
+        }
+    }
+
+    function fileToDataUrl(file) {
+        return new Promise(function (resolve, reject) {
+            var r = new FileReader();
+            r.onload = function () { resolve(r.result); };
+            r.onerror = function () { reject(new Error('读取文件失败')); };
+            r.readAsDataURL(file);
+        });
+    }
+
+    async function uploadIdentityFiles(identityId, files) {
+        if (!files || !files.length) return;
+        var ok = 0, fail = 0;
+        for (var i = 0; i < files.length; i++) {
+            try {
+                var data = await fileToDataUrl(files[i]);
+                await api('api/identities/' + encodeURIComponent(identityId) + '/samples', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ imageBase64: data })
+                });
+                ok++;
+            } catch (e) { fail++; }
+        }
+        toast('照片上传完成：成功 ' + ok + ' 张' + (fail ? '，失败 ' + fail + ' 张' : ''), ok ? 'ok' : 'err');
+        loadIdentities();
+    }
+
+    async function enrollSelectedIdentityEvents() {
+        var id = $('identityPickSelect') ? $('identityPickSelect').value : '';
+        if (!id) { toast('请先选择身份', 'err'); return; }
+        var ids = Array.prototype.slice.call(
+            document.querySelectorAll('#identityEventPick .identity-ev-check:checked')
+        ).map(function (c) { return Number(c.value); });
+        if (!ids.length) { toast('请先勾选监控事件快照', 'err'); return; }
+        var ok = 0, fail = 0;
+        for (var i = 0; i < ids.length; i++) {
+            try {
+                await api('api/identities/' + encodeURIComponent(id) + '/samples', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ eventId: ids[i] })
+                });
+                ok++;
+            } catch (e) { fail++; }
+        }
+        toast('事件快照加入完成：成功 ' + ok + ' 张' + (fail ? '，失败 ' + fail + ' 张' : ''), ok ? 'ok' : 'err');
+        loadIdentities();
+    }
+
     async function loadSettings() {
         try {
             var s = await api('api/settings');
@@ -2194,6 +2428,10 @@
             loadApiKey();
             // v1.2.8 运动侦测与自动录像（独立接口，失败不阻塞其余设置项）
             loadMotionSettings();
+            // v2.4.0 事件独立成片配置（独立接口）
+            loadClipSettings();
+            // v2.5.0 家庭成员人脸识别配置（独立接口）
+            loadFaceRecSettings();
             // v1.2.19 事件通知推送（独立接口，失败不阻塞其余设置项）
             loadNotifySettings();
         } catch (e) {
@@ -5415,17 +5653,104 @@
        勾选后走批量接口（单条操作也复用同一套渲染），避免一次请求写爆日志。 */
     var EV_PAGE = 20;
 
+    function evSelectedTypes() {
+        var out = [];
+        Array.prototype.forEach.call(document.querySelectorAll('#evTypeChips .chip.active'), function (b) {
+            var t = b.getAttribute('data-evtype');
+            if (t) out.push(t);
+        });
+        return out;
+    }
+
+    /** 时间范围预设/自定义日期 → epoch 毫秒区间（本地时区）。 */
+    function evRangeBounds(range, customFrom, customTo) {
+        function ds(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+        function de(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999).getTime(); }
+        var now = new Date();
+        var start = null, end = null;
+        if (range === 'today') { start = ds(now); end = de(now); }
+        else if (range === 'yesterday') {
+            var y = new Date(now.getTime() - 86400000);
+            start = ds(y); end = de(y);
+        } else if (range === '7d') {
+            start = ds(new Date(now.getTime() - 6 * 86400000)); end = de(now);
+        } else if (range === '30d') {
+            start = ds(new Date(now.getTime() - 29 * 86400000)); end = de(now);
+        } else if (range === 'custom') {
+            if (customFrom) { var p = customFrom.split('-'); if (p.length === 3) start = new Date(+p[0], +p[1] - 1, +p[2]).getTime(); }
+            if (customTo) { var q = customTo.split('-'); if (q.length === 3) end = new Date(+q[0], +q[1] - 1, +q[2], 23, 59, 59, 999).getTime(); }
+        }
+        return { fromMs: start, toMs: end };
+    }
+
     function evQuery(offset) {
         var p = ['limit=' + EV_PAGE, 'offset=' + offset];
         var did = $('evFilterDid').value;
-        var type = $('evFilterType').value;
         var handled = $('evFilterHandled').value;
-        var date = $('evFilterDate').value;
+        var q = $('evFilterQ') ? ($('evFilterQ').value || '').trim() : '';
+        var types = evSelectedTypes();
+        var range = $('evFilterRange') ? $('evFilterRange').value : '';
+        var from = $('evFilterFrom') ? $('evFilterFrom').value : '';
+        var to = $('evFilterTo') ? $('evFilterTo').value : '';
+        var clip = $('evFilterClip') ? $('evFilterClip').value : '';
+        var sort = $('evFilterSort') ? $('evFilterSort').value : 'time_desc';
         if (did) p.push('did=' + encodeURIComponent(did));
-        if (type) p.push('type=' + encodeURIComponent(type));
+        if (q) p.push('q=' + encodeURIComponent(q));
+        if (types.length) p.push('types=' + encodeURIComponent(types.join(',')));
         if (handled !== '') p.push('handled=' + handled);
-        if (date) p.push('date=' + encodeURIComponent(date));
+        var bounds = evRangeBounds(range, from, to);
+        if (bounds.fromMs != null) p.push('fromMs=' + bounds.fromMs);
+        if (bounds.toMs != null) p.push('toMs=' + bounds.toMs);
+        if (clip !== '') p.push('hasClip=' + clip);
+        if (sort) p.push('sort=' + encodeURIComponent(sort));
         return p.join('&');
+    }
+
+    function updateEvTypeChips() {
+        var types = evSelectedTypes();
+        Array.prototype.forEach.call(document.querySelectorAll('#evTypeChips .chip'), function (b) {
+            var t = b.getAttribute('data-evtype');
+            b.classList.toggle('active', t === '' ? types.length === 0 : types.indexOf(t) >= 0);
+        });
+    }
+
+    function updateEvSummary() {
+        var box = $('evSummary');
+        if (!box) return;
+        var f = state.evFacets || {};
+        var text = '当前筛选 ' + state.evTotal + ' 条';
+        if (f.unhandled != null) text += ' · 未处理 ' + f.unhandled;
+        if (f.withClip != null) text += ' · 有独立片段 ' + f.withClip;
+        box.textContent = text;
+    }
+
+    /** 有 QUEUED/GENERATING 片段时每 2 秒轮询状态，完成后只重绘列表。 */
+    function maybePollEvClips() {
+        if (state.evClipTimer) return;
+        var pendingRows = state.evRows.filter(function (e) {
+            return e.clipStatus === 'QUEUED' || e.clipStatus === 'GENERATING';
+        });
+        if (!pendingRows.length) return;
+        state.evClipTimer = setTimeout(async function () {
+            state.evClipTimer = null;
+            var changed = false;
+            for (var i = 0; i < pendingRows.length; i++) {
+                var id = pendingRows[i].id;
+                try {
+                    var st = await api('api/events/' + id + '/clip/status');
+                    var row = state.evRows.find(function (x) { return x.id === id; });
+                    if (row && st && st.status && st.status !== row.clipStatus) {
+                        row.clipStatus = st.status;
+                        row.clipUrl = st.clipUrl || '';
+                        row.clipDurationMs = st.durationMs || 0;
+                        row.clipError = st.error || '';
+                        changed = true;
+                    }
+                } catch (e) { /* 忽略单次轮询失败 */ }
+            }
+            if (changed) renderEvents();
+            maybePollEvClips();
+        }, 2000);
     }
 
     function loadEvFilters() {
@@ -5463,8 +5788,12 @@
             var list = r.list || [];
             state.evRows = reset ? list : state.evRows.concat(list);
             state.evTotal = r.total || 0;
+            state.evFacets = r.facets || {};
             state.evOffset = state.evRows.length;
             renderEvents();
+            updateEvSummary();
+            updateEvTypeChips();
+            maybePollEvClips();
             var st = await api('api/events/stats');
             // v1.2.13：按设备统计用于摄像头快捷标签角标；顺带把历史设备补进筛选下拉
             state.evCounts = st.byDid || {};
@@ -5495,6 +5824,23 @@
         });
     }
 
+    /** 事件卡片的独立成片操作按钮（按 clipStatus 显示生成/生成中/播放下载/重试）。 */
+    function evClipActions(e) {
+        if (e.clipStatus === 'READY' || e.clipUrl) {
+            return '<button class="btn tiny soft" data-evact="clipplay" data-evid="' + e.id + '" title="播放事件独立片段">播放片段</button>' +
+                '<button class="btn tiny soft" data-evact="clipdownload" data-evid="' + e.id + '" title="下载事件独立片段">下载</button>';
+        }
+        if (e.clipStatus === 'QUEUED' || e.clipStatus === 'GENERATING') {
+            return '<button class="btn tiny soft" data-evact="clipstatus" data-evid="' + e.id + '" disabled>片段生成中…</button>';
+        }
+        if (e.clipStatus === 'FAILED') {
+            return '<button class="btn tiny soft" data-evact="clipgen" data-evid="' + e.id + '" title="' +
+                esc(e.clipError || '生成失败') + '">重试片段</button>';
+        }
+        return '<button class="btn tiny soft" data-evact="clipgen" data-evid="' + e.id +
+            '" title="把事件前后约 45 秒合并为独立 MP4">生成片段</button>';
+    }
+
     /** 单张事件卡片（DOM 结构保持不变，批量/快照/删除的事件委托继续生效）。 */
     function evCardHtml(e) {
         var thumb = e.snapshotUrl
@@ -5502,6 +5848,20 @@
             : '<div class="ev-nothumb">无快照</div>';
         var score = (e.score != null && e.score > 0)
             ? ' · 变化 ' + Number(e.score).toFixed(2) : '';
+        var clipMeta = (e.clipStatus === 'READY')
+            ? ' · 片段 ' + Math.max(1, Math.round((e.clipDurationMs || 0) / 1000)) + 's' : '';
+        var idTags = '';
+        if (e.detections && e.detections.length) {
+            var seenIds = {};
+            for (var di = 0; di < e.detections.length; di++) {
+                var d = e.detections[di];
+                if (!d || !d.identityName || seenIds[d.identityName]) continue;
+                seenIds[d.identityName] = 1;
+                idTags += '<span class="ev-tag ' + (d.known ? 'handled' : 'unhandled') +
+                    '" title="人脸识别匹配">' + esc(d.identityName) +
+                    (d.identityScore != null ? ' ' + Number(d.identityScore).toFixed(2) : '') + '</span>';
+            }
+        }
         return '<article class="ev-card' + (state.evSelected.has(e.id) ? ' sel' : '') +
             '" data-evid="' + e.id + '">' +
             '<div class="ev-card-top">' +
@@ -5512,14 +5872,17 @@
                 '<div class="ev-title">' + esc(e.title || e.typeName) + '</div>' +
                 '<div class="ev-meta">' + esc(e.deviceName || e.did) + ' · ' + fmtTime(e.createdAt) + '</div>' +
                 '<div class="ev-meta">' + esc(e.typeName || e.type) + score +
-                    (e.repeat > 0 ? ' · <span class="ev-repeat" title="持续变动期间的 ' + e.repeat + ' 次重复触发已合并到本条">×' + e.repeat + '</span>' : '') + '</div>' +
+                    (e.repeat > 0 ? ' · <span class="ev-repeat" title="持续变动期间的 ' + e.repeat + ' 次重复触发已合并到本条">×' + e.repeat + '</span>' : '') +
+                    clipMeta + '</div>' +
                 '<div class="ev-tags"><span class="ev-tag ' + (e.handled ? 'handled' : 'unhandled') +
                     '">' + (e.handled ? '已处理' : '未处理') + '</span>' +
                     (e.level && e.level !== 'info' ? '<span class="ev-tag">' + esc(e.level) + '</span>' : '') +
+                    idTags +
                 '</div>' +
                 '<div class="ev-actions">' +
                     (e.snapshotUrl ? '<button class="btn tiny soft" data-evact="snapshot" data-evid="' + e.id + '">查看快照</button>' : '') +
                     '<button class="btn tiny soft" data-evact="replay" data-evid="' + e.id + '">看回放</button>' +
+                    evClipActions(e) +
                     '<button class="btn tiny soft" data-evact="export" data-evid="' + e.id + '" title="导出事件前后约 35 秒的单个连续视频">导出视频</button>' +
                     (e.type === 'person' || e.type === 'vehicle' || e.type === 'pet'
                         ? '<button class="btn tiny soft" data-evact="archive" data-evid="' + e.id + '">打开归档</button>' : '') +
@@ -5659,13 +6022,21 @@
     function evFilterBody() {
         var b = { confirm: 'CLEAR' };
         var did = $('evFilterDid').value;
-        var type = $('evFilterType').value;
         var handled = $('evFilterHandled').value;
-        var date = $('evFilterDate').value;
+        var q = $('evFilterQ') ? ($('evFilterQ').value || '').trim() : '';
+        var types = evSelectedTypes();
+        var range = $('evFilterRange') ? $('evFilterRange').value : '';
+        var from = $('evFilterFrom') ? $('evFilterFrom').value : '';
+        var to = $('evFilterTo') ? $('evFilterTo').value : '';
+        var clip = $('evFilterClip') ? $('evFilterClip').value : '';
         if (did) b.did = did;
-        if (type) b.type = type;
+        if (q) b.q = q;
+        if (types.length) b.types = types;
         if (handled !== '') b.handled = (handled === 'true');
-        if (date) b.date = date;
+        var bounds = evRangeBounds(range, from, to);
+        if (bounds.fromMs != null) b.fromMs = bounds.fromMs;
+        if (bounds.toMs != null) b.toMs = bounds.toMs;
+        if (clip !== '') b.hasClip = (clip === 'true');
         return b;
     }
 
@@ -5676,7 +6047,10 @@
     async function evClear(filtered) {
         if (state.evDeleting) return;
         var body = filtered ? evFilterBody() : { confirm: 'CLEAR' };
-        var hasFilter = !!(body.did || body.type || body.handled !== undefined || body.date);
+        var hasFilter = Object.keys(body).some(function (k) {
+            return k !== 'confirm' && body[k] !== undefined && body[k] !== null && body[k] !== ''
+                && !(Array.isArray(body[k]) && body[k].length === 0);
+        });
         var all = !filtered || !hasFilter;
         var n = all ? state.evAllTotal : state.evTotal;
         if (!n) { toast('当前没有可清空的事件', 'ok'); return; }
@@ -5859,6 +6233,119 @@
             toast('导出失败：' + err.message, 'err');
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = '导出视频'; }
+        }
+    }
+
+    /* ---------- v2.4.0 事件独立成片（生成 / 播放 / 下载） ---------- */
+    function findEvRow(id) {
+        return state.evRows.find(function (x) { return x.id === id; }) || state.camRecentIndex[id] || null;
+    }
+
+    function evClipUrl(e) {
+        var u = (e && e.clipUrl) ? e.clipUrl : ('/api/events/' + e.id + '/clip');
+        return withToken(snapFullUrl(u));
+    }
+
+    async function generateEvClip(id, btn) {
+        if (btn && btn.disabled) return;
+        if (btn) { btn.disabled = true; btn.textContent = '准备中…'; }
+        try {
+            var st = await api('api/events/' + id + '/clip', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ force: true })
+            });
+            var row = state.evRows.find(function (x) { return x.id === id; });
+            if (row && st) {
+                row.clipStatus = st.status || 'QUEUED';
+                row.clipUrl = st.clipUrl || '';
+                row.clipDurationMs = st.durationMs || 0;
+                row.clipError = st.error || '';
+            }
+            toast('已开始生成事件片段，完成后列表会自动刷新', 'ok');
+            renderEvents();
+            maybePollEvClips();
+        } catch (e) {
+            if (e.status === 401) { scheduleGateRelock(); return; }
+            toast('生成片段失败：' + e.message, 'err');
+            if (btn) { btn.disabled = false; btn.textContent = '生成片段'; }
+        }
+    }
+
+    function playEvClip(id) {
+        var e = findEvRow(id);
+        if (!e) { toast('未找到该事件片段', 'err'); return; }
+        state.evClipEventId = id;
+        var v = $('evClipVideo');
+        $('evClipTitle').textContent = (e.deviceName || e.did) + ' · 事件片段';
+        $('evClipHint').textContent = '浏览器不支持 H.265 时请点击「下载片段」后用本地播放器观看。';
+        var dl = $('evClipDownload');
+        dl.href = evClipUrl(e);
+        dl.setAttribute('download', 'ainvr-event-' + id + '-clip.mp4');
+        v.onerror = function () {
+            $('evClipHint').textContent = '当前浏览器无法直接播放该 H.265 片段，请点击「下载片段」后使用本地播放器观看。';
+        };
+        v.src = evClipUrl(e);
+        $('evClipModal').hidden = false;
+        try { v.play().catch(function () { /* 自动播放被拦截时用户手动点播放 */ }); } catch (err) { /* ignore */ }
+    }
+
+    function closeEvClip() {
+        var v = $('evClipVideo');
+        if (v) {
+            try { v.pause(); } catch (e) { /* ignore */ }
+            v.onerror = null;
+            v.removeAttribute('src');
+            try { v.load(); } catch (e) { /* ignore */ }
+        }
+        $('evClipModal').hidden = true;
+        state.evClipEventId = 0;
+    }
+
+    function downloadEvClip(id) {
+        var e = findEvRow(id);
+        if (!e) { toast('未找到该事件片段', 'err'); return; }
+        var a = document.createElement('a');
+        a.href = evClipUrl(e);
+        a.download = 'ainvr-event-' + id + '-clip.mp4';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 1000);
+    }
+
+    /* ---------- 设置页：事件独立成片 ---------- */
+    async function loadClipSettings() {
+        try {
+            var c = await api('api/events/clip/config');
+            if (!$('setClipEnabled')) return;
+            $('setClipEnabled').checked = !!c.enabled;
+            $('setClipAuto').checked = c.auto !== false;
+            $('setClipPre').value = c.preSec != null ? c.preSec : 15;
+            $('setClipPost').value = c.postSec != null ? c.postSec : 30;
+            $('setClipMaxMB').value = c.maxTotalMB != null ? c.maxTotalMB : 2048;
+        } catch (e) {
+            if ($('setClipHint')) $('setClipHint').textContent = '读取成片设置失败：' + e.message;
+        }
+    }
+
+    async function saveClipSettings() {
+        var body = {
+            enabled: $('setClipEnabled').checked,
+            auto: $('setClipAuto').checked,
+            preSec: Number($('setClipPre').value),
+            postSec: Number($('setClipPost').value),
+            maxTotalMB: Number($('setClipMaxMB').value)
+        };
+        try {
+            await api('api/events/clip/config', {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            toast('事件成片设置已保存并立即生效', 'ok');
+            loadClipSettings();
+        } catch (e) {
+            if (e.status === 401) { scheduleGateRelock(); return; }
+            toast('保存成片设置失败：' + e.message, 'err');
         }
     }
 
@@ -7239,9 +7726,16 @@
         $('btnEvMore').addEventListener('click', function () { loadEvents(false); });
         $('btnEvReset').addEventListener('click', function () {
             $('evFilterDid').value = '';
-            $('evFilterType').value = '';
             $('evFilterHandled').value = '';
-            $('evFilterDate').value = '';
+            if ($('evFilterQ')) $('evFilterQ').value = '';
+            if ($('evFilterRange')) $('evFilterRange').value = '';
+            if ($('evFilterFrom')) { $('evFilterFrom').value = ''; $('evFilterFrom').hidden = true; }
+            if ($('evFilterTo')) { $('evFilterTo').value = ''; $('evFilterTo').hidden = true; }
+            if ($('evFilterClip')) $('evFilterClip').value = '';
+            if ($('evFilterSort')) $('evFilterSort').value = 'time_desc';
+            Array.prototype.forEach.call(document.querySelectorAll('#evTypeChips .chip'), function (b) {
+                b.classList.toggle('active', b.getAttribute('data-evtype') === '');
+            });
             updateEvLockChip();
             loadEvents(true);
         });
@@ -7250,12 +7744,44 @@
             updateEvLockChip();
             loadEvents(true);
         });
-        ['evFilterDid', 'evFilterType', 'evFilterHandled', 'evFilterDate'].forEach(function (id) {
+        ['evFilterDid', 'evFilterHandled', 'evFilterRange', 'evFilterFrom', 'evFilterTo',
+            'evFilterClip', 'evFilterSort'].forEach(function (id) {
+            if (!$(id)) return;
             $(id).addEventListener('change', function () {
                 if (id === 'evFilterDid') { updateEvLockChip(); }
+                if (id === 'evFilterRange') {
+                    var custom = $(id).value === 'custom';
+                    if ($('evFilterFrom')) $('evFilterFrom').hidden = !custom;
+                    if ($('evFilterTo')) $('evFilterTo').hidden = !custom;
+                }
                 loadEvents(true);
             });
         });
+        if ($('evFilterQ')) {
+            var evQDebounce = null;
+            $('evFilterQ').addEventListener('input', function () {
+                if (evQDebounce) clearTimeout(evQDebounce);
+                evQDebounce = setTimeout(function () { loadEvents(true); }, 300);
+            });
+        }
+        if ($('evTypeChips')) {
+            $('evTypeChips').addEventListener('click', function (e) {
+                var b = e.target.closest && e.target.closest('.chip');
+                if (!b) return;
+                var t = b.getAttribute('data-evtype');
+                var all = document.querySelector('#evTypeChips .chip[data-evtype=""]');
+                if (!t) {
+                    Array.prototype.forEach.call(document.querySelectorAll('#evTypeChips .chip'), function (x) {
+                        x.classList.toggle('active', x === b);
+                    });
+                } else {
+                    b.classList.toggle('active');
+                    var any = document.querySelectorAll('#evTypeChips .chip.active[data-evtype]:not([data-evtype=""])').length > 0;
+                    if (all) all.classList.toggle('active', !any);
+                }
+                loadEvents(true);
+            });
+        }
         $('evSelAll').addEventListener('change', function (e) {
             state.evRows.forEach(function (r) {
                 if (e.target.checked) state.evSelected.add(r.id);
@@ -7282,6 +7808,9 @@
             if (act === 'snapshot') openEvSnapshot(id);
             else if (act === 'replay') openEvReplay(id);
             else if (act === 'export') exportEvVideo(id);
+            else if (act === 'clipgen') generateEvClip(id, b);
+            else if (act === 'clipplay') playEvClip(id);
+            else if (act === 'clipdownload') downloadEvClip(id);
             else if (act === 'archive') evOpenArchive(id);
             else if (act === 'handled') evSingle(id, 'handled', b.getAttribute('data-evval'));
             else if (act === 'del') evSingle(id, 'del');
@@ -7316,7 +7845,13 @@
         $('evSnapshotModal').addEventListener('click', function (e) {
             if (e.target === this) closeEvSnapshot();
         });
+        $('evClipClose').addEventListener('click', closeEvClip);
+        $('evClipCloseBtn').addEventListener('click', closeEvClip);
+        $('evClipModal').addEventListener('click', function (e) {
+            if (e.target === this) closeEvClip();
+        });
         $('btnSaveMotion').addEventListener('click', saveMotionSettings);
+        if ($('btnSaveClip')) $('btnSaveClip').addEventListener('click', saveClipSettings);
         $('btnMotionStatus').addEventListener('click', showMotionStatus);
         $('btnSaveNotify').addEventListener('click', saveNotifySettings);
         $('btnTestNotifyWebhook').addEventListener('click', function () { testNotify('webhook'); });
@@ -7403,6 +7938,56 @@
         $('btnSaveShare').addEventListener('click', saveShare);
         $('btnSavePw').addEventListener('click', changeAccessPassword);
         $('btnSaveAi').addEventListener('click', saveAi);
+        if ($('btnSaveFaceRec')) $('btnSaveFaceRec').addEventListener('click', saveFaceRecSettings);
+        if ($('btnFaceRecModels')) $('btnFaceRecModels').addEventListener('click', downloadFaceModels);
+        if ($('btnOpenIdentities')) $('btnOpenIdentities').addEventListener('click', openIdentityModal);
+        if ($('identityClose')) $('identityClose').addEventListener('click', closeIdentityModal);
+        if ($('identityModal')) {
+            $('identityModal').addEventListener('click', function (e) {
+                if (e.target === this) closeIdentityModal();
+            });
+        }
+        if ($('btnIdentityCreate')) $('btnIdentityCreate').addEventListener('click', createIdentity);
+        if ($('identityReload')) {
+            $('identityReload').addEventListener('click', function () {
+                loadIdentities();
+                loadIdentityEvents();
+            });
+        }
+        if ($('btnIdentityEnrollSelected')) {
+            $('btnIdentityEnrollSelected').addEventListener('click', enrollSelectedIdentityEvents);
+        }
+        if ($('identityList')) {
+            $('identityList').addEventListener('change', function (e) {
+                var input = e.target.closest && e.target.closest('input[data-id-upload]');
+                if (!input || !input.files || !input.files.length) return;
+                var id = input.getAttribute('data-id-upload');
+                var files = Array.prototype.slice.call(input.files);
+                input.value = '';
+                uploadIdentityFiles(id, files);
+            });
+            $('identityList').addEventListener('click', function (e) {
+                var delId = e.target.closest && e.target.closest('[data-id-del]');
+                if (delId) {
+                    var id = delId.getAttribute('data-id');
+                    var name = (identityState.list.find(function (x) { return x.id === id; }) || {}).name || id;
+                    if (!confirm('确认删除身份「' + name + '」及其全部样本人脸特征？')) return;
+                    api('api/identities/' + encodeURIComponent(id), { method: 'DELETE' })
+                        .then(function () { toast('已删除身份', 'ok'); loadIdentities(); })
+                        .catch(function (err) { toast('删除失败：' + err.message, 'err'); });
+                    return;
+                }
+                var delSample = e.target.closest && e.target.closest('[data-id-sample-del]');
+                if (delSample) {
+                    var id2 = delSample.getAttribute('data-id');
+                    var sid = delSample.getAttribute('data-sample');
+                    api('api/identities/' + encodeURIComponent(id2) + '/samples/' + encodeURIComponent(sid),
+                        { method: 'DELETE' })
+                        .then(function () { loadIdentities(); })
+                        .catch(function (err) { toast('删除样本失败：' + err.message, 'err'); });
+                }
+            });
+        }
 
         /* v2.1.0 本地 AI 检测设置 */
         async function saveAi() {

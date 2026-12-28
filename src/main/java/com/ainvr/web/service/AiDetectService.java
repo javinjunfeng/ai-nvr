@@ -7,6 +7,7 @@ import ai.onnxruntime.OrtEnvironment;
 import ai.onnxruntime.OrtSession;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
@@ -94,6 +95,7 @@ public class AiDetectService {
 
     private final AppSettingsStore settingsStore;
     private final EventStore events;
+    private final FaceRecognitionService faceRecognition;
 
     private final Object sessionLock = new Object();
     private volatile OrtSession session;
@@ -111,9 +113,12 @@ public class AiDetectService {
     private volatile long dlTotal;
     private volatile String dlError;
 
-    public AiDetectService(AppSettingsStore settingsStore, EventStore events) {
+    @Autowired
+    public AiDetectService(AppSettingsStore settingsStore, EventStore events,
+                           FaceRecognitionService faceRecognition) {
         this.settingsStore = settingsStore;
         this.events = events;
+        this.faceRecognition = faceRecognition;
         ThreadFactory tf = r -> {
             Thread t = new Thread(r, "ai-detect");
             t.setDaemon(true);
@@ -122,6 +127,11 @@ public class AiDetectService {
         this.worker = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
                 java.util.concurrent.TimeUnit.MILLISECONDS,
                 new java.util.concurrent.LinkedBlockingQueue<>(), tf);
+    }
+
+    /** 兼容旧测试/调用：不接人脸识别。 */
+    public AiDetectService(AppSettingsStore settingsStore, EventStore events) {
+        this(settingsStore, events, null);
     }
 
     @PostConstruct
@@ -154,7 +164,8 @@ public class AiDetectService {
                     || e.snapshot() == null || e.snapshot().isEmpty()) {
                 return;
             }
-            if (!settingsStore.aiSettings().enabled()) {
+            if (!settingsStore.aiSettings().enabled()
+                    && !settingsStore.recognitionSettings().enabled()) {
                 return;
             }
             if (worker.getQueue().size() >= MAX_PENDING) {
@@ -181,6 +192,13 @@ public class AiDetectService {
                     return;
                 }
                 List<Map<String, Object>> detections = detect(jpeg);
+                if (faceRecognition != null && settingsStore.recognitionSettings().enabled()) {
+                    try {
+                        mergeFaces(detections, faceRecognition.recognize(jpeg));
+                    } catch (Throwable t) {
+                        log.debug("人脸身份识别跳过：{}", t.toString());
+                    }
+                }
                 if (detections.isEmpty()) {
                     return; // 没有高置信度目标，事件保持 motion
                 }
@@ -193,6 +211,73 @@ public class AiDetectService {
         } catch (Exception ex) {
             log.warn("AI 分类失败 eventId={}: {}", eventId, ex.toString());
         }
+    }
+
+    /**
+     * 把识别到的人脸身份合并到 coarse 检测结果：优先附着到包含人脸中心的 person 框，
+     * 找不到对应 person 框时追加一条带身份的人脸检测项（仍为 person 类型）。
+     */
+    private static void mergeFaces(List<Map<String, Object>> detections,
+                                   List<FaceRecognitionService.FaceMatch> faces) {
+        if (faces == null || faces.isEmpty() || detections == null) {
+            return;
+        }
+        List<Map<String, Object>> persons = new ArrayList<>();
+        for (Map<String, Object> d : detections) {
+            if ("person".equals(d.get("type")) && d.get("identityId") == null) {
+                persons.add(d);
+            }
+        }
+        for (FaceRecognitionService.FaceMatch f : faces) {
+            float top = clamp01(f.y() / Math.max(1, f.imageH()));
+            float left = clamp01(f.x() / Math.max(1, f.imageW()));
+            float bottom = clamp01((f.y() + f.h()) / Math.max(1, f.imageH()));
+            float right = clamp01((f.x() + f.w()) / Math.max(1, f.imageW()));
+            float fcx = (left + right) / 2f;
+            float fcy = (top + bottom) / 2f;
+            Map<String, Object> target = null;
+            for (Map<String, Object> p : persons) {
+                Object boxObj = p.get("box");
+                if (boxObj instanceof List<?> box && box.size() == 4) {
+                    double pt = ((Number) box.get(0)).doubleValue();
+                    double pl = ((Number) box.get(1)).doubleValue();
+                    double pb = ((Number) box.get(2)).doubleValue();
+                    double pr = ((Number) box.get(3)).doubleValue();
+                    if (fcx >= pl && fcx <= pr && fcy >= pt && fcy <= pb) {
+                        target = p;
+                        break;
+                    }
+                }
+            }
+            if (target == null && !persons.isEmpty()) {
+                target = persons.get(0);
+            }
+            if (target != null) {
+                persons.remove(target);
+                putIdentity(target, f);
+            } else {
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("label", "face");
+                d.put("type", "person");
+                d.put("score", round3(f.faceScore()));
+                d.put("box", List.of(round4(top), round4(left), round4(bottom), round4(right)));
+                putIdentity(d, f);
+                detections.add(d);
+            }
+        }
+    }
+
+    private static void putIdentity(Map<String, Object> d, FaceRecognitionService.FaceMatch f) {
+        d.put("identityId", f.known() ? f.identityId() : "");
+        d.put("identityName", f.known() ? f.identityName() : "陌生人");
+        d.put("known", f.known());
+        d.put("identityScore", round3(f.matchScore()));
+        d.put("identitySecondScore", round3(f.secondScore()));
+        d.put("faceScore", round3(f.faceScore()));
+    }
+
+    private static float clamp01(float v) {
+        return v < 0 ? 0 : Math.min(v, 1);
     }
 
     /**
@@ -490,5 +575,9 @@ public class AiDetectService {
 
     private static double round4(double v) {
         return Math.round(v * 10000) / 10000.0;
+    }
+
+    private static double round3(double v) {
+        return Math.round(v * 1000) / 1000.0;
     }
 }
