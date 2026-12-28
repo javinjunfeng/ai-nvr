@@ -26,6 +26,28 @@ class MotionSettingsTest {
         assertEquals(2, d.confirmFrames());
         assertTrue(d.dids().isEmpty());
         assertTrue(d.covers("any-did"));
+        assertEquals(15, d.preRollSec(), "默认前摇预录 15 秒");
+        assertEquals(15_000L, d.preRollMs());
+    }
+
+    @Test
+    void preRollSecClampsAndPersists() {
+        MotionSettings clamped = new MotionSettings(true, 0.12, 2, 30, 2, 8, 30, 2000,
+                List.of(), true, 20, false, 0, 1440, 99);
+        assertEquals(30, clamped.preRollSec());
+        MotionSettings negative = new MotionSettings(true, 0.12, 2, 30, 2, 8, 30, 2000,
+                List.of(), true, 20, false, 0, 1440, -5);
+        assertEquals(0, negative.preRollSec());
+        MotionSettings legacy = new MotionSettings(true, 0.12, 2, 30, 2, 8, 30, 2000,
+                List.of(), true, 20, false, 0, 1440);
+        assertEquals(15, legacy.preRollSec(), "旧 14 参数构造应默认前摇 15 秒");
+
+        AppSettingsStore store = new AppSettingsStore(dir);
+        store.saveMotion(new MotionSettings(true, 0.12, 2, 30, 2, 8, 30, 2000,
+                List.of("d1"), true, 45, false, 0, 1440, 12));
+        assertEquals(12, new AppSettingsStore(dir).motion().preRollSec());
+        store.saveMotion(MotionSettings.DEFAULTS);
+        assertEquals(15, new AppSettingsStore(dir).motion().preRollSec());
     }
 
     @Test

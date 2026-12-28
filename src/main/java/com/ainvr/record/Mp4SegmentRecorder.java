@@ -122,6 +122,8 @@ public final class Mp4SegmentRecorder {
     private final BoundedMediaQueue<AudioFrame> audioQueue =
             new BoundedMediaQueue<>(MAX_AUDIO_QUEUE_BYTES);
     private final AtomicLong segmentCounter = new AtomicLong();
+    /** 前摇预录首段命名回拨毫秒数（由 RecordingSink.prime 设置，仅首段生效）。 */
+    private long firstSegmentBackdateMs;
     private static final VideoFrame EOF = new VideoFrame(-1, null);
 
     /**
@@ -352,6 +354,11 @@ public final class Mp4SegmentRecorder {
                     did, drops, videoQueue.dropped(), audioQueue.dropped(),
                     MAX_VIDEO_QUEUE_BYTES >> 20, MAX_AUDIO_QUEUE_BYTES >> 20);
         }
+    }
+
+    /** 前摇预录首段命名回拨毫秒数（仅影响第一段文件名中的墙钟时间）。 */
+    public void setFirstSegmentBackdateMs(long ms) {
+        this.firstSegmentBackdateMs = Math.max(0L, ms);
     }
 
     /** 停止并收尾（写出 trailer、关闭所有文件）。 */
@@ -737,9 +744,12 @@ public final class Mp4SegmentRecorder {
     }
 
     private void openSegment(long startMs, byte[] config) throws IOException {
+        long backdateMs = firstSegmentBackdateMs;
+        firstSegmentBackdateMs = 0;
         String name = String.format("rec-%s-%03d-%s.mp4", did,
                 segmentCounter.incrementAndGet(),
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
+                LocalDateTime.now().minusNanos(backdateMs * 1_000_000L)
+                        .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
         File file = new File(outDir, name);
 
         outCtx = new AVFormatContext(null);

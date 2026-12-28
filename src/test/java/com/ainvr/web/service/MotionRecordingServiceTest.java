@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -60,7 +61,7 @@ class MotionRecordingServiceTest {
         Mockito.doAnswer(i -> {
             active.add(i.getArgument(0));
             return Map.of("did", i.getArgument(0));
-        }).when(recordings).startTransient(anyString(), Mockito.nullable(Long.class));
+        }).when(recordings).startTransient(anyString(), Mockito.nullable(Long.class), anyInt());
         Mockito.doAnswer(i -> {
             active.remove(i.getArgument(0));
             return Map.of("did", i.getArgument(0));
@@ -96,7 +97,7 @@ class MotionRecordingServiceTest {
         config.set(cfg(true, false, 20));
         motionNow();
         service.tick();
-        verify(recordings, never()).startTransient(anyString(), Mockito.nullable(Long.class));
+        verify(recordings, never()).startTransient(anyString(), Mockito.nullable(Long.class), anyInt());
         assertTrue(((List<?>) service.status().get("owned")).isEmpty());
     }
 
@@ -105,7 +106,7 @@ class MotionRecordingServiceTest {
         config.set(cfg(true, true, 20));
         motionNow();
         service.tick();
-        verify(recordings).startTransient(DID, null);
+        verify(recordings).startTransient(DID, null, 15);
         assertTrue(((List<?>) service.status().get("owned")).contains(DID));
         // 开录时写一条「自动录像」事件，事件页可见
         assertEquals(1, events.size());
@@ -114,7 +115,7 @@ class MotionRecordingServiceTest {
         clock.advance(10_000);
         motionAt.set(Map.of(DID, clock.millis()));
         service.tick();
-        verify(recordings, Mockito.times(1)).startTransient(anyString(), Mockito.nullable(Long.class));
+        verify(recordings, Mockito.times(1)).startTransient(anyString(), Mockito.nullable(Long.class), anyInt());
 
         // 静止超过尾延时：封段停录
         clock.advance(21_000);
@@ -129,12 +130,12 @@ class MotionRecordingServiceTest {
         motionNow();
         Mockito.when(recordings.isPersistentRecording(DID)).thenReturn(true);
         service.tick();
-        verify(recordings, never()).startTransient(anyString(), Mockito.nullable(Long.class));
+        verify(recordings, never()).startTransient(anyString(), Mockito.nullable(Long.class), anyInt());
 
         Mockito.when(recordings.isPersistentRecording(DID)).thenReturn(false);
         active.add(DID); // 用户手动开启的录像会话
         service.tick();
-        verify(recordings, never()).startTransient(anyString(), Mockito.nullable(Long.class));
+        verify(recordings, never()).startTransient(anyString(), Mockito.nullable(Long.class), anyInt());
         verify(recordings, never()).stopTransient(anyString());
     }
 
@@ -143,7 +144,7 @@ class MotionRecordingServiceTest {
         config.set(cfg(true, true, 20));
         motionNow();
         service.tick();
-        verify(recordings).startTransient(DID, null);
+        verify(recordings).startTransient(DID, null, 15);
 
         config.set(cfg(false, false, 20));
         service.tick();
@@ -156,7 +157,7 @@ class MotionRecordingServiceTest {
         config.set(cfg(true, true, 20));
         motionNow();
         service.tick();
-        verify(recordings).startTransient(DID, null);
+        verify(recordings).startTransient(DID, null, 15);
 
         // 用户在界面上点了「停止录像」：会话消失但状态机还持有 owned
         active.remove(DID);
@@ -167,13 +168,13 @@ class MotionRecordingServiceTest {
         // 冷却期内即便继续有运动，也不与用户对着拉起录像
         motionAt.set(Map.of(DID, clock.millis()));
         service.tick();
-        verify(recordings, Mockito.times(1)).startTransient(anyString(), Mockito.nullable(Long.class));
+        verify(recordings, Mockito.times(1)).startTransient(anyString(), Mockito.nullable(Long.class), anyInt());
 
         // 冷却期过后恢复自动
         clock.advance(31_000);
         motionAt.set(Map.of(DID, clock.millis()));
         service.tick();
-        verify(recordings, Mockito.times(2)).startTransient(anyString(), Mockito.nullable(Long.class));
+        verify(recordings, Mockito.times(2)).startTransient(anyString(), Mockito.nullable(Long.class), anyInt());
     }
 
     @Test
@@ -191,13 +192,44 @@ class MotionRecordingServiceTest {
                 recordings, detector, settings, events, clock, dir.resolve("motion-recordings.json"));
 
         restarted.tick();
-        verify(recordings).startTransient(DID, null);
+        verify(recordings).startTransient(DID, null, 15);
 
         // 没有新的运动：尾延时窗口后自动停录，不会变成永久录像
         clock.advance(21_000);
         restarted.tick();
         verify(recordings).stopTransient(DID);
         assertTrue(((List<?>) restarted.status().get("owned")).isEmpty());
+    }
+
+    @Test
+    void preRollWindowConfiguredAndClearedWithAutoRecord() {
+        config.set(new MotionSettings(true, 0.12, 2, 30, 2, 8, 30, 2000,
+                List.of(), true, 20, false, 0, 1440, 10));
+        motionNow();
+        service.tick();
+        verify(recordings).setPreRollWindow(DID, 10);
+        verify(recordings).startTransient(DID, null, 10);
+
+        // 修改前摇秒数：下一轮巡检同步到缓冲窗口
+        config.set(new MotionSettings(true, 0.12, 2, 30, 2, 8, 30, 2000,
+                List.of(), true, 20, false, 0, 1440, 15));
+        service.tick();
+        verify(recordings).setPreRollWindow(DID, 15);
+
+        // 关闭自动录像：窗口清零，释放缓冲
+        config.set(cfg(false, false, 20));
+        service.tick();
+        verify(recordings).setPreRollWindow(DID, 0);
+    }
+
+    @Test
+    void preRollDisabledWhenZero() {
+        config.set(new MotionSettings(true, 0.12, 2, 30, 2, 8, 30, 2000,
+                List.of(), true, 20, false, 0, 1440, 0));
+        motionNow();
+        service.tick();
+        verify(recordings, never()).setPreRollWindow(anyString(), anyInt());
+        verify(recordings).startTransient(DID, null, 0);
     }
 
     /** 可控时钟：避免单测依赖真实等待或调度线程。 */

@@ -35,6 +35,7 @@ import static org.bytedeco.ffmpeg.global.avutil.FF_QP2LAMBDA;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_alloc;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_free;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_get_buffer;
+import static org.bytedeco.ffmpeg.global.avutil.av_frame_make_writable;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_unref;
 import static org.bytedeco.ffmpeg.global.avutil.av_log_set_level;
 import static org.bytedeco.ffmpeg.global.avutil.av_strerror;
@@ -80,6 +81,16 @@ public final class LiveFrameDecoder {
     private long keyframeWaitSince = System.currentTimeMillis();
     /** 等 IDR 的兜底上限：个别设备 GOP 起始包不带标准 IDR NAL，超时放行以免兼容画面永久黑屏。 */
     private static final long KEYFRAME_WAIT_MAX_MS = 6_000L;
+
+    /**
+     * 复用的 JPEG 编码链路（v2.3.4）：此前每帧都新建/销毁 MJPEG 编码器与 SwsContext，
+     * 多路同时 5fps 推流时 CPU 开销成倍放大；分辨率/像素格式变化时自动重建。
+     */
+    private AVCodecContext jpegEnc;
+    private AVFrame jpegDst;
+    private AVPacket jpegPkt;
+    private SwsContext jpegSws;
+    private int jpegSrcW, jpegSrcH, jpegSrcFmt, jpegOutW, jpegOutH;
 
     public LiveFrameDecoder(long minIntervalMs, int maxWidth) {
         this.minIntervalMs = Math.max(50L, minIntervalMs);
@@ -194,8 +205,36 @@ public final class LiveFrameDecoder {
                 Math.round(1000.0 / minIntervalMs), maxWidth);
     }
 
-    /** 解码帧 → 等比缩小 → YUVJ420P → MJPEG 编码。编码器/缩放器为每次编码临时资源。 */
+    /** 解码帧 → 等比缩小 → YUVJ420P → MJPEG 编码。编码器/缩放器按分辨率复用。 */
     private byte[] encodeJpeg(AVFrame src) {
+        ensureJpegPipeline(src);
+        int rc = av_frame_make_writable(jpegDst);
+        if (rc < 0) {
+            throw new IllegalStateException("JPEG 输出帧不可写：" + ffmpegError(rc));
+        }
+        rc = sws_scale_frame(jpegSws, jpegDst, src);
+        if (rc < 0) {
+            throw new IllegalStateException("像素格式转换失败：" + ffmpegError(rc));
+        }
+        jpegDst.pts(0);
+        rc = avcodec_send_frame(jpegEnc, jpegDst);
+        if (rc < 0) {
+            throw new IllegalStateException("MJPEG 送帧失败：" + ffmpegError(rc));
+        }
+        try {
+            rc = avcodec_receive_packet(jpegEnc, jpegPkt);
+            if (rc < 0) {
+                throw new IllegalStateException("MJPEG 收包失败：" + ffmpegError(rc));
+            }
+            byte[] jpeg = new byte[jpegPkt.size()];
+            jpegPkt.data().get(jpeg);
+            return jpeg;
+        } finally {
+            av_packet_unref(jpegPkt);
+        }
+    }
+
+    private void ensureJpegPipeline(AVFrame src) {
         int width = src.width();
         int height = src.height();
         if (width <= 0 || height <= 0) {
@@ -208,12 +247,21 @@ public final class LiveFrameDecoder {
             outH = Math.max(2, Math.round(height * (float) maxWidth / width));
             outH -= outH % 2;
         }
-
+        int srcFmt = src.format();
+        if (jpegEnc != null && jpegDst != null && jpegPkt != null && jpegSws != null
+                && jpegSrcW == width && jpegSrcH == height && jpegSrcFmt == srcFmt
+                && jpegOutW == outW && jpegOutH == outH) {
+            return;
+        }
+        freeJpegPipeline();
         AVCodec jpegCodec = avcodec_find_encoder(AV_CODEC_ID_MJPEG);
         if (jpegCodec == null) {
             throw new IllegalStateException("未找到 MJPEG 编码器");
         }
         AVCodecContext enc = avcodec_alloc_context3(jpegCodec);
+        if (enc == null) {
+            throw new IllegalStateException("分配 MJPEG 编码器上下文失败");
+        }
         AVFrame dst = av_frame_alloc();
         AVPacket encPkt = av_packet_alloc();
         SwsContext sws = null;
@@ -230,7 +278,9 @@ public final class LiveFrameDecoder {
             if (rc < 0) {
                 throw new IllegalStateException("打开 MJPEG 编码器失败：" + ffmpegError(rc));
             }
-
+            if (dst == null || encPkt == null) {
+                throw new IllegalStateException("分配 MJPEG 输出资源失败");
+            }
             dst.width(outW);
             dst.height(outH);
             dst.format(AV_PIX_FMT_YUVJ420P);
@@ -238,44 +288,60 @@ public final class LiveFrameDecoder {
             if (rc < 0) {
                 throw new IllegalStateException("分配 JPEG 帧缓冲失败：" + ffmpegError(rc));
             }
-
-            sws = sws_getContext(width, height, src.format(),
+            sws = sws_getContext(width, height, srcFmt,
                     outW, outH, AV_PIX_FMT_YUVJ420P,
                     SWS_BILINEAR, null, null, (double[]) null);
             if (sws == null) {
                 throw new IllegalStateException("创建图像缩放上下文失败");
             }
-            rc = sws_scale_frame(sws, dst, src);
-            if (rc < 0) {
-                throw new IllegalStateException("像素格式转换失败：" + ffmpegError(rc));
-            }
-            dst.pts(0);
-
-            rc = avcodec_send_frame(enc, dst);
-            if (rc < 0) {
-                throw new IllegalStateException("MJPEG 送帧失败：" + ffmpegError(rc));
-            }
-            rc = avcodec_receive_packet(enc, encPkt);
-            if (rc < 0) {
-                throw new IllegalStateException("MJPEG 收包失败：" + ffmpegError(rc));
-            }
-            byte[] jpeg = new byte[encPkt.size()];
-            encPkt.data().get(jpeg);
-            return jpeg;
-        } finally {
+            jpegEnc = enc;
+            jpegDst = dst;
+            jpegPkt = encPkt;
+            jpegSws = sws;
+            jpegSrcW = width;
+            jpegSrcH = height;
+            jpegSrcFmt = srcFmt;
+            jpegOutW = outW;
+            jpegOutH = outH;
+        } catch (RuntimeException e) {
             if (sws != null) {
                 sws_freeContext(sws);
             }
-            av_packet_unref(encPkt);
-            av_packet_free(encPkt);
-            av_frame_free(dst);
+            if (encPkt != null) {
+                av_packet_free(encPkt);
+            }
+            if (dst != null) {
+                av_frame_free(dst);
+            }
             avcodec_free_context(enc);
+            throw e;
         }
+    }
+
+    private void freeJpegPipeline() {
+        if (jpegSws != null) {
+            sws_freeContext(jpegSws);
+            jpegSws = null;
+        }
+        if (jpegPkt != null) {
+            av_packet_free(jpegPkt);
+            jpegPkt = null;
+        }
+        if (jpegDst != null) {
+            av_frame_free(jpegDst);
+            jpegDst = null;
+        }
+        if (jpegEnc != null) {
+            avcodec_free_context(jpegEnc);
+            jpegEnc = null;
+        }
+        jpegSrcW = jpegSrcH = jpegSrcFmt = jpegOutW = jpegOutH = 0;
     }
 
     /** 释放全部 native 资源；可重复调用。 */
     public synchronized void close() {
         closed = true;
+        freeJpegPipeline();
         if (packet != null) {
             av_packet_free(packet);
             packet = null;

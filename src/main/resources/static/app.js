@@ -1159,7 +1159,8 @@
     function cardSnapOn() {
         try { return localStorage.getItem(CARD_SNAP_KEY) !== 'off'; } catch (e) { return true; }
     }
-    /** 摄像头卡自动直播轮询（多路同时显示，约 1 秒/帧，错峰请求）：使用后端共享帧源 /api/frame/{did}。 */
+    /** 摄像头卡自动直播（连续视频流）：<img> 直接挂 MJPEG 流 /api/frame-stream/{did}（约 5fps 持续推帧），
+        不再逐帧轮询图片；1 秒巡检只负责可见性、断流重连与失败退避。 */
     var CARD_LIVE_INTERVAL_MS = 1000;
     var cardLiveTimer = null;
     function cardLiveActive() {
@@ -1174,8 +1175,20 @@
         }
         refreshCardLiveFrames();
     }
+    /** 断开卡片上的 MJPEG 流（清空 src 让浏览器关闭连接）。 */
+    function stopCardStream(img) {
+        if (!img) { return; }
+        if (img.dataset.streaming === '1' || img.getAttribute('src')) {
+            img.dataset.streaming = '';
+            img.dataset.loading = '';
+            img.onload = null;
+            img.onerror = null;
+            img.removeAttribute('src');
+        }
+    }
     function stopCardLive() {
         if (cardLiveTimer) { clearInterval(cardLiveTimer); cardLiveTimer = null; }
+        Array.prototype.forEach.call(document.querySelectorAll('.cam-media-img[data-snap-did]'), stopCardStream);
     }
     function cardLiveVisible(img) {
         try {
@@ -1192,14 +1205,14 @@
             if (!img.isConnected) { return; }
             var did = img.getAttribute('data-snap-did');
             var dev = findDevice(did);
-            if (!dev || !dev.online) { img.hidden = true; return; }
+            if (!dev || !dev.online) { stopCardStream(img); img.hidden = true; return; }
             // 休眠中卡片由 cardHtml 渲染为月亮占位（无 img）；此处兜底不请求休眠设备
-            if (dev.sleeping === true) { return; }
-            if (!cardLiveVisible(img)) { return; }
+            if (dev.sleeping === true) { stopCardStream(img); return; }
+            if (!cardLiveVisible(img)) { stopCardStream(img); return; }
             var now = Date.now();
             if (Number(img.dataset.nextAt || 0) > now) { return; }
-            if (img.dataset.loading === '1' || img.dataset.queued === '1') { return; }
-            var delay = idx * 80;
+            if (img.dataset.streaming === '1' || img.dataset.queued === '1') { return; }
+            var delay = idx * 120;
             idx++;
             img.dataset.queued = '1';
             setTimeout(function () {
@@ -1207,27 +1220,32 @@
                 if (!cardLiveActive() || !img.isConnected) { return; }
                 var cur = findDevice(did);
                 if (!cur || !cur.online || cur.sleeping === true) { return; }
+                if (!cardLiveVisible(img) || img.dataset.streaming === '1') { return; }
+                img.dataset.streaming = '1';
                 img.dataset.loading = '1';
                 img.onload = function () {
                     img.dataset.loading = '';
-                    img.dataset.nextAt = '';
                     img.dataset.hasFrame = '1';
                     img.hidden = false;
                 };
                 img.onerror = function () {
+                    img.dataset.streaming = '';
                     img.dataset.loading = '';
-                    // 失败退避 5 秒再试，避免离线/超时设备每秒刷请求；已出过画面则保留上一帧
+                    img.onload = null;
+                    img.onerror = null;
+                    img.removeAttribute('src');
+                    // 流断开/首帧失败：退避 5 秒再重连；已出过画面则保留上一帧
                     img.dataset.nextAt = String(Date.now() + 5000);
                     if (img.dataset.hasFrame !== '1') { img.hidden = true; }
                 };
                 // 先移除 hidden 再赋 src（部分浏览器 lazy 图片在 display:none 下不加载）；
-                // 时间戳查询参数绕开移动 WebView 对同 URL 图片的强缓存。
+                // 时间戳查询参数绕开移动 WebView 对同 URL 的强缓存。
                 img.hidden = false;
-                img.src = withToken('api/frame/' + encodeURIComponent(did)) + '&_=' + Date.now();
+                img.src = withToken('api/frame-stream/' + encodeURIComponent(did)) + '&_=' + Date.now();
             }, delay);
         });
     }
-    /** 兼容旧调用点：开启时启动卡片实时画面轮询，关闭时停止并隐藏画面。 */
+    /** 兼容旧调用点：开启时启动卡片连续视频流，关闭时停止并隐藏画面。 */
     function refreshCardSnaps() {
         if (!cardSnapOn()) {
             stopCardLive();
@@ -5852,6 +5870,7 @@
             $('setAutoRecord').checked = !!m.autoRecord;
             $('setMotionThreshold').value = m.threshold;
             $('setRecordTail').value = m.recordTailSec;
+            $('setPreRoll').value = (m.preRollSec == null) ? 15 : m.preRollSec;
             $('setMotionSchedule').checked = !!m.scheduleEnabled;
             $('setMotionScheduleRow').hidden = !m.scheduleEnabled;
             $('setMotionActiveStart').value = minuteToHHMM(m.activeStartMin);
@@ -5921,6 +5940,7 @@
             autoRecord: $('setAutoRecord').checked,
             threshold: Number($('setMotionThreshold').value),
             recordTailSec: Number($('setRecordTail').value),
+            preRollSec: Number($('setPreRoll').value),
             scheduleEnabled: $('setMotionSchedule').checked,
             activeStartMin: actStart,
             activeEndMin: actEnd,
@@ -6239,6 +6259,7 @@
         });
         grid.tiles.forEach(function (t, i) { refreshTile(t, i); });
         if (grid.timer) clearInterval(grid.timer);
+        // 连续视频流本身持续推帧；1 秒巡检仅负责断流重连与失败退避
         grid.timer = setInterval(function () {
             if ($('gridModal').hidden) return;
             grid.tiles.forEach(function (t, i) { refreshTile(t, i); });
@@ -6248,10 +6269,21 @@
 
     function refreshTile(t, i) {
         if (!t.img) return;
-        // 错峰：第 i 路偏移 i*120ms，避免每秒集中请求
+        if (t.img.dataset.streaming === '1') return;
+        if (Number(t.img.dataset.nextAt || 0) > Date.now()) return;
+        // 错峰：第 i 路偏移 i*120ms，避免集中建流
         setTimeout(function () {
             if ($('gridModal').hidden || !t.img) return;
-            t.img.src = withToken('api/frame/' + encodeURIComponent(t.did)) + '&t=' + Date.now();
+            if (t.img.dataset.streaming === '1') return;
+            if (Number(t.img.dataset.nextAt || 0) > Date.now()) return;
+            t.img.dataset.streaming = '1';
+            t.img.onerror = function () {
+                t.img.dataset.streaming = '';
+                t.img.onerror = null;
+                t.img.removeAttribute('src');
+                t.img.dataset.nextAt = String(Date.now() + 5000);
+            };
+            t.img.src = withToken('api/frame-stream/' + encodeURIComponent(t.did)) + '&t=' + Date.now();
         }, i * 120);
     }
 

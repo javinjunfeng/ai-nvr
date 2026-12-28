@@ -28,11 +28,23 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
     private Mp4SegmentRecorder recorder;
     /** 分段生命周期回调（透传给 {@link Mp4SegmentRecorder}，可为 null）。 */
     private final Mp4SegmentRecorder.SegmentListener segmentListener;
+    /**
+     * 前摇预录首段命名回拨：运动触发时第一段实际内容早于当前时刻，文件名时间需回拨
+     * 预录跨度，否则时间轴/事件导出会把起点误标为触发时刻（v2.3.4）。
+     */
+    private long firstSegmentBackdateMs;
     private int currentGen;
     private int reconnects;
     private long videoPackets;
     private long videoBytes;
     private long audioPackets;
+    /**
+     * 前摇预录回灌后的去重窗口：实时订阅会回放当前 GOP（与预录尾部重叠），
+     * 对首个 generation 中时间戳不大于预录最后时间戳的包直接跳过，避免重复帧。
+     */
+    private long skipUntilTs = Long.MIN_VALUE;
+    private int skipGen = -1;
+    private boolean skipPending;
 
     public RecordingSink(String did, File outDir, long segmentSeconds) {
         this(did, outDir, segmentSeconds, null);
@@ -54,6 +66,15 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
     @Override
     public void onReset(int generation) {
         currentGen = generation;
+        if (skipPending && generation > 0) {
+            // 首次订阅拿到真实 generation：之后的 GOP 回放按时间戳去重
+            skipGen = generation;
+            skipPending = false;
+        } else if (skipGen >= 0 && generation != skipGen) {
+            // 上游重连（新 generation）：时间戳可能重新起算，解除去重
+            skipUntilTs = Long.MIN_VALUE;
+            skipGen = -1;
+        }
         if (generation > 1) {
             reconnects++;
             log.info("[{}] 录像感知上游重连（generation={}，累计 {} 次），分段时间轴自动续接",
@@ -61,9 +82,69 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
         }
     }
 
+    /**
+     * 前摇预录回灌：把运动触发前缓冲的历史包按原顺序喂给录像器，随后再订阅实时流。
+     * 订阅时 CameraStream 会回放当前 GOP（与缓冲尾部重叠），{@link #onPacket} 会按
+     * 时间戳跳过重复部分。首包必须是含参数集的 IDR，否则录像器会忽略直到下一个 IDR。
+     */
+    public void prime(java.util.List<MissPacket> packets) {
+        if (packets == null || packets.isEmpty()) {
+            return;
+        }
+        long minTs = Long.MAX_VALUE;
+        long maxTs = Long.MIN_VALUE;
+        for (MissPacket pkt : packets) {
+            if (pkt == null || pkt.payload() == null || pkt.payload().length == 0) {
+                continue;
+            }
+            if (pkt.isVideo() || pkt.codecId() == MissCommands.CODEC_OPUS) {
+                minTs = Math.min(minTs, pkt.timestampMs());
+                maxTs = Math.max(maxTs, pkt.timestampMs());
+            }
+        }
+        long spanMs = (minTs != Long.MAX_VALUE && maxTs >= minTs) ? maxTs - minTs : 0L;
+        int fed = 0;
+        try {
+            for (MissPacket pkt : packets) {
+                if (pkt == null || pkt.payload() == null || pkt.payload().length == 0) {
+                    continue;
+                }
+                if (pkt.isVideo()) {
+                    if (recorder == null) {
+                        recorder = new Mp4SegmentRecorder(did, outDir, segmentSeconds,
+                                pkt.isH265(), OPUS_CHANNELS, segmentListener);
+                        recorder.setFirstSegmentBackdateMs(spanMs);
+                        recorder.start();
+                        log.info("[{}] 开始 MP4 分段录像（前摇预录 {}ms，{}，{}s/段，目录 {}）",
+                                did, spanMs, pkt.isH265() ? "H.265" : "H.264", segmentSeconds,
+                                outDir.getAbsolutePath());
+                    }
+                    recorder.feedVideo(pkt.payload(), pkt.timestampMs());
+                    videoPackets++;
+                    videoBytes += pkt.payload().length;
+                    fed++;
+                } else if (pkt.codecId() == MissCommands.CODEC_OPUS && recorder != null) {
+                    recorder.feedAudio(pkt.payload(), pkt.timestampMs());
+                    audioPackets++;
+                    fed++;
+                }
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("录像写入失败：" + e.getMessage(), e);
+        }
+        if (fed > 0 && maxTs != Long.MIN_VALUE) {
+            skipUntilTs = maxTs;
+            skipPending = true;
+        }
+    }
+
     @Override
     public void onPacket(MissPacket pkt, int generation) {
         if (generation != currentGen) {
+            return;
+        }
+        if (skipUntilTs != Long.MIN_VALUE && generation == skipGen
+                && pkt.timestampMs() <= skipUntilTs) {
             return;
         }
         try {

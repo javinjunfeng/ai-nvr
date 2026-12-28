@@ -288,6 +288,15 @@ public class RecordingService {
      * 窗口恢复一次即自动收敛（见该类的持久化说明），不会变成常开录像。</p>
      */
     public synchronized Map<String, Object> startTransient(String did, Long segmentSec) {
+        return startTransient(did, segmentSec, 0);
+    }
+
+    /**
+     * 带前摇预录的临时录像：先取该设备最近 {@code preRollSec} 秒的滚动缓冲包回灌给
+     * 录像器，再订阅实时流（与 {@link #startTransient(String, Long)} 相同，不写持续录像状态）。
+     */
+    public synchronized Map<String, Object> startTransient(String did, Long segmentSec,
+                                                           int preRollSec) {
         if (active.containsKey(did)) {
             throw ApiException.conflict("该摄像头已在录像中");
         }
@@ -296,9 +305,32 @@ public class RecordingService {
             throw ApiException.notFound("设备列表中未找到 did=" + did);
         }
         long seg = segmentSec == null || segmentSec <= 0 ? this.segmentSec : segmentSec;
-        attach(did, device, seg);
-        log.info("[{}] 运动侦测触发临时录像（{}s/段，目录 {}）", did, seg, rootDir.getAbsolutePath());
-        return Map.of("did", did, "recording", true, "segmentSec", seg, "transient", true);
+        RecordingSink sink = new RecordingSink(did, rootDir, seg, SEGMENT_INDEXER);
+        int primed = 0;
+        if (preRollSec > 0) {
+            List<com.ainvr.miss.MissPacket> preRoll = hub.preRollPackets(did, preRollSec * 1000L);
+            if (!preRoll.isEmpty()) {
+                sink.prime(preRoll);
+                primed = preRoll.size();
+            }
+        }
+        hub.subscribe(did, device.model(), connector.openerFor(device), sink);
+        active.put(did, sink);
+        log.info("[{}] 运动侦测触发临时录像（{}s/段，目录 {}，前摇 {}s / 回灌 {} 包）", did, seg,
+                rootDir.getAbsolutePath(), preRollSec, primed);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("did", did);
+        result.put("recording", true);
+        result.put("segmentSec", seg);
+        result.put("transient", true);
+        result.put("preRollSec", preRollSec);
+        result.put("preRollPackets", primed);
+        return result;
+    }
+
+    /** 配置某设备的滚动预录窗口（秒，0=关闭）；仅运动自动录像启用时由状态机调用。 */
+    public void setPreRollWindow(String did, int preRollSec) {
+        hub.setPreRollWindow(did, Math.max(0, preRollSec) * 1000L);
     }
 
     /** 停止临时录像并正常封段；与 {@link #stop} 不同，<b>不改动</b>持续录像状态。 */

@@ -24,6 +24,10 @@ import java.util.List;
  * <p>v1.2.21 增加 {@code scheduleEnabled} / {@code activeStartMin} / {@code activeEndMin}：
  * 侦测时段计划（如仅夜间侦测）。支持跨午夜（start > end 表示跨天窗口），默认全天（0~1440）。
  * 关闭计划或时段之外时该轮巡检不采样、不产生事件。</p>
+ *
+ * <p>v2.3.4 增加 {@code preRollSec}：运动自动录像的前摇预录秒数（0~30，默认 15，0=关闭）。
+ * 开启后对参与自动录像的摄像头保留最近 N 秒原始视频/音频包，触发时从关键帧起回灌录像器，
+ * 使事件录像起点提前到运动发生前 10~15 秒。</p>
  */
 public record MotionSettings(
         boolean enabled,
@@ -39,17 +43,18 @@ public record MotionSettings(
         int recordTailSec,
         boolean scheduleEnabled,
         int activeStartMin,
-        int activeEndMin) {
+        int activeEndMin,
+        int preRollSec) {
 
     public static final MotionSettings DEFAULTS =
-            new MotionSettings(false, 0.12, 2, 30, 2, 8, 30, 2000, List.of(), false, 20, false, 0, 1440);
+            new MotionSettings(false, 0.12, 2, 30, 2, 8, 30, 2000, List.of(), false, 20, false, 0, 1440, 15);
 
     /** 兼容 v1.2.6/1.2.7 的 9 参数构造：自动录像保持关闭、尾延时用默认值。 */
     public MotionSettings(boolean enabled, double threshold, int intervalSec, int cooldownSec,
                           int confirmFrames, int silentSec, int retentionDays, int maxEvents,
                           List<String> dids) {
         this(enabled, threshold, intervalSec, cooldownSec, confirmFrames, silentSec,
-                retentionDays, maxEvents, dids, false, 20, false, 0, 1440);
+                retentionDays, maxEvents, dids, false, 20, false, 0, 1440, 15);
     }
 
     /** 兼容 v1.2.8~1.2.20 的 11 参数构造：无侦测时段计划。 */
@@ -57,7 +62,17 @@ public record MotionSettings(
                           int confirmFrames, int silentSec, int retentionDays, int maxEvents,
                           List<String> dids, boolean autoRecord, int recordTailSec) {
         this(enabled, threshold, intervalSec, cooldownSec, confirmFrames, silentSec,
-                retentionDays, maxEvents, dids, autoRecord, recordTailSec, false, 0, 1440);
+                retentionDays, maxEvents, dids, autoRecord, recordTailSec, false, 0, 1440, 15);
+    }
+
+    /** 兼容 v1.2.21~v2.3.3 的 14 参数构造：无前摇预录配置（默认 15 秒）。 */
+    public MotionSettings(boolean enabled, double threshold, int intervalSec, int cooldownSec,
+                          int confirmFrames, int silentSec, int retentionDays, int maxEvents,
+                          List<String> dids, boolean autoRecord, int recordTailSec,
+                          boolean scheduleEnabled, int activeStartMin, int activeEndMin) {
+        this(enabled, threshold, intervalSec, cooldownSec, confirmFrames, silentSec,
+                retentionDays, maxEvents, dids, autoRecord, recordTailSec,
+                scheduleEnabled, activeStartMin, activeEndMin, 15);
     }
 
     public MotionSettings {
@@ -71,6 +86,7 @@ public record MotionSettings(
         recordTailSec = (int) clamp(recordTailSec, 5, 600);
         activeStartMin = (int) clamp(activeStartMin, 0, 1440);
         activeEndMin = (int) clamp(activeEndMin, 0, 1440);
+        preRollSec = (int) clamp(preRollSec, 0, 30);
 
         LinkedHashSet<String> unique = new LinkedHashSet<>();
         if (dids != null) {
@@ -94,6 +110,11 @@ public record MotionSettings(
     /** 画面静止多久后停止自动录像。 */
     public long recordTailMs() {
         return recordTailSec * 1000L;
+    }
+
+    /** 事件前摇预录窗口（毫秒）。 */
+    public long preRollMs() {
+        return preRollSec * 1000L;
     }
 
     /** 该 DID 是否参与巡检；空列表表示全部在线设备。 */

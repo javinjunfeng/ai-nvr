@@ -598,7 +598,8 @@ public class AppSettingsStore {
                 intNum(m, "recordTailSec", d.recordTailSec()),
                 bool(m, "scheduleEnabled", d.scheduleEnabled()),
                 intNum(m, "activeStartMin", d.activeStartMin()),
-                intNum(m, "activeEndMin", d.activeEndMin()));
+                intNum(m, "activeEndMin", d.activeEndMin()),
+                intNum(m, "preRollSec", d.preRollSec()));
     }
 
     /** 保存运动侦测参数（只写一次文件）；与默认值相同的项不落盘，恢复默认即删除这些键。 */
@@ -615,6 +616,7 @@ public class AppSettingsStore {
         putIfChanged(sub, "silentSec", v.silentSec(), d.silentSec());
         putIfChanged(sub, "retentionDays", v.retentionDays(), d.retentionDays());
         putIfChanged(sub, "maxEvents", v.maxEvents(), d.maxEvents());
+        putIfChanged(sub, "preRollSec", v.preRollSec(), d.preRollSec());
         if (!v.dids().equals(d.dids())) sub.put("dids", v.dids());
         if (v.autoRecord() != d.autoRecord()) sub.put("autoRecord", v.autoRecord());
         putIfChanged(sub, "recordTailSec", v.recordTailSec(), d.recordTailSec());

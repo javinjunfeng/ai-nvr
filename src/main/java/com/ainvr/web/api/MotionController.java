@@ -45,7 +45,8 @@ public class MotionController {
                                 Integer cooldownSec, Integer confirmFrames, Integer silentSec,
                                 Integer retentionDays, Integer maxEvents, List<String> dids,
                                 Boolean autoRecord, Integer recordTailSec,
-                                Boolean scheduleEnabled, Integer activeStartMin, Integer activeEndMin) {
+                                Boolean scheduleEnabled, Integer activeStartMin, Integer activeEndMin,
+                                Integer preRollSec) {
         /** 兼容旧调用方（省略时段计划字段）。 */
         public ConfigRequest {
         }
@@ -55,7 +56,7 @@ public class MotionController {
     public MotionSettings updateConfig(@RequestBody(required = false) ConfigRequest req) {
         MotionSettings cur = settingsStore.motion();
         ConfigRequest r = req == null ? new ConfigRequest(null, null, null, null,
-                null, null, null, null, null, null, null, null, null, null) : req;
+                null, null, null, null, null, null, null, null, null, null, null) : req;
 
         double threshold = r.threshold() == null ? cur.threshold() : r.threshold();
         int interval = r.intervalSec() == null ? cur.intervalSec() : r.intervalSec();
@@ -67,6 +68,7 @@ public class MotionController {
         int recordTail = r.recordTailSec() == null ? cur.recordTailSec() : r.recordTailSec();
         int actStart = r.activeStartMin() == null ? cur.activeStartMin() : r.activeStartMin();
         int actEnd = r.activeEndMin() == null ? cur.activeEndMin() : r.activeEndMin();
+        int preRoll = r.preRollSec() == null ? cur.preRollSec() : r.preRollSec();
 
         requireRange(threshold, 0.02, 0.50, "threshold");
         requireRange(interval, 1, 60, "intervalSec");
@@ -78,6 +80,7 @@ public class MotionController {
         requireRange(recordTail, 5, 600, "recordTailSec");
         requireRange(actStart, 0, 1440, "activeStartMin");
         requireRange(actEnd, 0, 1440, "activeEndMin");
+        requireRange(preRoll, 0, 30, "preRollSec");
 
         MotionSettings next = new MotionSettings(
                 r.enabled() == null ? cur.enabled() : r.enabled(),
@@ -86,7 +89,7 @@ public class MotionController {
                 r.autoRecord() == null ? cur.autoRecord() : r.autoRecord(),
                 recordTail,
                 r.scheduleEnabled() == null ? cur.scheduleEnabled() : r.scheduleEnabled(),
-                actStart, actEnd);
+                actStart, actEnd, preRoll);
         settingsStore.saveMotion(next);
         return settingsStore.motion();
     }

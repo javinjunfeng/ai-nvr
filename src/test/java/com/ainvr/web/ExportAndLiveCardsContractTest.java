@@ -47,8 +47,9 @@ class ExportAndLiveCardsContractTest {
         assertTrue(js.contains("function refreshCardLiveFrames"), "缺少摄像头卡实时画面轮询函数");
         assertTrue(js.contains("function startCardLive") && js.contains("function stopCardLive"),
                 "缺少摄像头卡实时画面启停函数");
-        assertTrue(js.contains("api/frame/' + encodeURIComponent(did)"), "卡片应使用共享实时帧源 /api/frame/{did}");
-        assertTrue(js.contains("CARD_LIVE_INTERVAL_MS"), "缺少卡片实时刷新间隔");
+        assertTrue(js.contains("api/frame-stream/' + encodeURIComponent(did)"), "卡片应使用连续视频流 /api/frame-stream/{did}");
+        assertTrue(js.contains("CARD_LIVE_INTERVAL_MS"), "缺少卡片流巡检间隔");
+        assertTrue(js.contains("function stopCardStream"), "缺少卡片视频流断开逻辑");
         assertTrue(js.contains("dev.sleeping === true"), "实时画面应跳过休眠设备");
         assertTrue(js.contains("document.hidden"), "页面不可见时应停止实时请求");
         assertTrue(js.contains("if (name === 'cameras')"), "切页时应启停卡片实时画面");

@@ -61,6 +61,8 @@ public final class CameraStream {
     private final CopyOnWriteArrayList<Subscription> subscriptions = new CopyOnWriteArrayList<>();
     private final List<MissPacket> gop = new ArrayList<>();
     private long gopBytes;
+    /** 滚动预录缓冲（运动事件前摇）：仅当 StreamHub 配置了窗口时缓存，默认关闭不占内存。 */
+    private final PreRollBuffer preRoll = new PreRollBuffer();
 
     private volatile boolean running;
     private Thread upstreamThread;
@@ -291,6 +293,7 @@ public final class CameraStream {
                     gen = ++generation;
                     gop.clear();
                     gopBytes = 0;
+                    preRoll.reset(gen);
                     for (Subscription s : subscriptions) {
                         s.dispatchReset(gen);
                     }
@@ -322,6 +325,8 @@ public final class CameraStream {
                     synchronized (deliverLock) {
                         if (pkt.isVideo()) {
                             cacheGop(pkt);
+                        } else {
+                            offerPreRollAudio(pkt);
                         }
                         PacketEvent ev = new PacketEvent(gen, pkt);
                         for (Subscription s : subscriptions) {
@@ -540,8 +545,29 @@ public final class CameraStream {
         return consecutiveNoFrame;
     }
 
+    /** 设置滚动预录窗口（毫秒，0=关闭并释放缓冲）。 */
+    public void setPreRollWindowMs(long ms) {
+        preRoll.setWindowMs(ms);
+    }
+
+    /** 当前滚动预录窗口（毫秒）。 */
+    public long preRollWindowMs() {
+        return preRoll.windowMs();
+    }
+
+    /** 取当前预录缓冲快照（从最早关键帧开始，供录像触发回灌）。 */
+    public List<MissPacket> preRollSnapshot() {
+        return preRoll.snapshot();
+    }
+
+    /** 当前预录缓冲占用字节（诊断/测试用）。 */
+    public long preRollBytes() {
+        return preRoll.bufferedBytes();
+    }
+
     private void cacheGop(MissPacket p) {
-        if (NalUnits.containsIdr(p.isH265(), p.payload())) {
+        boolean key = NalUnits.containsIdr(p.isH265(), p.payload());
+        if (key) {
             gop.clear();
             gopBytes = 0;
         }
@@ -549,6 +575,12 @@ public final class CameraStream {
             gop.add(p);
             gopBytes += p.payload().length;
         }
+        preRoll.offer(generation, p, key);
+    }
+
+    /** 非视频包（音频）只进预录缓冲，不参与 GOP 缓存。 */
+    private void offerPreRollAudio(MissPacket p) {
+        preRoll.offer(generation, p, false);
     }
 
     private static void closeQuietly(MissClient c) {

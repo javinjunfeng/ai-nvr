@@ -74,6 +74,8 @@ public class MotionRecordingService {
     private final Map<String, Long> manualStopUntil = new ConcurrentHashMap<>();
     /** 重启时从磁盘恢复出来、等待首轮尝试重建的 DID。 */
     private final Set<String> pendingRecovery = ConcurrentHashMap.newKeySet();
+    /** 已配置滚动预录窗口的 DID（关闭自动录像/取消覆盖时逐一清零释放缓冲）。 */
+    private final Set<String> preRollDids = ConcurrentHashMap.newKeySet();
 
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -143,6 +145,8 @@ public class MotionRecordingService {
             }
         }
 
+        syncPreRoll(cfg);
+
         if (!cfg.enabled() || !cfg.autoRecord()) {
             for (String did : new ArrayList<>(owned)) {
                 changed |= stopOwned(did, "运动侦测或自动录像已关闭");
@@ -186,13 +190,14 @@ public class MotionRecordingService {
                 continue;
             }
             try {
-                recordings.startTransient(did, null);
+                recordings.startTransient(did, null, cfg.preRollSec());
                 owned.add(did);
                 changed = true;
                 Map<String, Object> detection = new LinkedHashMap<>();
                 detection.put("label", "autoRecord");
                 detection.put("did", did);
                 detection.put("tailSec", cfg.recordTailSec());
+                detection.put("preRollSec", cfg.preRollSec());
                 events.add(did, detector.deviceName(did), "record", "info",
                         "运动触发自动录像", 0, null, List.of(detection));
                 log.info("[{}] 运动触发自动录像开始（静止 {} 秒后自动停录）", did, cfg.recordTailSec());
@@ -204,6 +209,37 @@ public class MotionRecordingService {
 
         if (changed) {
             persist();
+        }
+    }
+
+    /** 同步滚动预录窗口：仅对启用自动录像且被覆盖、已被侦测过的设备开启；其余清零释放。 */
+    private void syncPreRoll(MotionSettings cfg) {
+        boolean on = cfg.enabled() && cfg.autoRecord() && cfg.preRollSec() > 0;
+        Set<String> desired = new java.util.HashSet<>();
+        if (on) {
+            for (String did : detector.motionDids()) {
+                if (cfg.covers(did)) {
+                    desired.add(did);
+                }
+            }
+        }
+        for (String did : new ArrayList<>(preRollDids)) {
+            if (!desired.contains(did)) {
+                try {
+                    recordings.setPreRollWindow(did, 0);
+                } catch (Exception e) {
+                    log.debug("[{}] 关闭预录缓冲异常：{}", did, e.toString());
+                }
+                preRollDids.remove(did);
+            }
+        }
+        for (String did : desired) {
+            try {
+                recordings.setPreRollWindow(did, cfg.preRollSec());
+            } catch (Exception e) {
+                log.debug("[{}] 配置预录缓冲异常：{}", did, e.toString());
+            }
+            preRollDids.add(did);
         }
     }
 
@@ -224,6 +260,8 @@ public class MotionRecordingService {
         m.put("enabled", cfg.enabled());
         m.put("autoRecord", cfg.autoRecord());
         m.put("recordTailSec", cfg.recordTailSec());
+        m.put("preRollSec", cfg.preRollSec());
+        m.put("preRollDids", new ArrayList<>(preRollDids));
         m.put("owned", new ArrayList<>(owned));
         m.put("lastMotionAt", new LinkedHashMap<>(lastMotionAt));
         m.put("manualStopUntil", new LinkedHashMap<>(manualStopUntil));

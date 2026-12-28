@@ -1,5 +1,6 @@
 package com.ainvr.hub;
 
+import com.ainvr.miss.MissPacket;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,6 +23,8 @@ public final class StreamHub {
     private static final Logger log = LoggerFactory.getLogger(StreamHub.class);
 
     private final ConcurrentHashMap<String, CameraStream> streams = new ConcurrentHashMap<>();
+    /** 滚动预录窗口配置（did → 毫秒，0/缺省=关闭）；流尚未创建时暂存，创建时继承。 */
+    private final ConcurrentHashMap<String, Long> preRollWindows = new ConcurrentHashMap<>();
 
     /**
      * 休眠闸门（v2.3.1）：did → 是否休眠中（true=不拨流）。装配期由
@@ -56,11 +59,45 @@ public final class StreamHub {
             if (gate != null) {
                 stream.setSleepGate(gate);
             }
+            Long preRollMs = preRollWindows.get(d);
+            if (preRollMs != null) {
+                stream.setPreRollWindowMs(preRollMs);
+            }
             stream.subscribe(sink);
             return stream;
         });
         log.info("StreamHub 订阅 did={}（活跃上游设备数={}）", did, activeUpstreamCount());
         return cs;
+    }
+
+    /**
+     * 设置某设备的滚动预录窗口（毫秒，0=关闭）。流尚未创建时先记住配置，
+     * 等首个订阅者拉起 CameraStream 时自动应用；已存在则立即生效并裁剪缓冲。
+     */
+    public void setPreRollWindow(String did, long windowMs) {
+        long ms = Math.max(0L, windowMs);
+        if (ms == 0) {
+            preRollWindows.remove(did);
+        } else {
+            preRollWindows.put(did, ms);
+        }
+        CameraStream cs = streams.get(did);
+        if (cs != null) {
+            cs.setPreRollWindowMs(ms);
+        }
+    }
+
+    /** 取某设备最近 {@code windowMs} 毫秒的预录包快照；无活跃流/无关键帧返回空列表。 */
+    public java.util.List<MissPacket> preRollPackets(String did, long windowMs) {
+        if (windowMs <= 0) {
+            return java.util.List.of();
+        }
+        CameraStream cs = streams.get(did);
+        if (cs == null) {
+            return java.util.List.of();
+        }
+        cs.setPreRollWindowMs(windowMs);
+        return cs.preRollSnapshot();
     }
 
     /**
