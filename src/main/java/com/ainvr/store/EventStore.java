@@ -156,6 +156,9 @@ public class EventStore {
     /** 事件新增/合并/精化后的变化监听（事件成片等；与通知监听不同，合并路径也触发）。 */
     private final java.util.concurrent.CopyOnWriteArrayList<Consumer<AlarmEvent>> changeListeners =
             new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** 合并路径专用监听（快照被最新帧替换后触发，供 AI 重新分类合并事件）。 */
+    private final java.util.concurrent.CopyOnWriteArrayList<Consumer<AlarmEvent>> mergeListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     /** 事件删除监听（清理对应片段/归档等）。 */
     private final java.util.concurrent.CopyOnWriteArrayList<Consumer<Long>> deleteListeners =
             new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -225,6 +228,13 @@ public class EventStore {
     public void addChangeListener(Consumer<AlarmEvent> listener) {
         if (listener != null) {
             changeListeners.add(listener);
+        }
+    }
+
+    /** 追加合并路径监听（仅在 addOrMergeMotion 合并并替换快照时触发；不触发 addListener）。 */
+    public void addMergeListener(Consumer<AlarmEvent> listener) {
+        if (listener != null) {
+            mergeListeners.add(listener);
         }
     }
 
@@ -319,6 +329,13 @@ public class EventStore {
             events.put(merged.id(), merged);
             invalidateSearchText(merged.id());
             append(Map.of("op", "add", "event", merged)); // 重放时同 id 后者覆盖
+            for (Consumer<AlarmEvent> l : mergeListeners) {
+                try {
+                    l.accept(merged);
+                } catch (RuntimeException e) {
+                    log.warn("合并事件监听回调失败 id={}: {}", merged.id(), e.toString());
+                }
+            }
             notifyChanged(merged);
             return merged;
         }

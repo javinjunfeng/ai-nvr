@@ -7300,30 +7300,6 @@
         pb.winStart = Math.max(pb.dayStart, Math.min(start, dayEnd - pb.winDur));
     }
 
-    /** 以时间点 anchorMs 为中心（或窗口中心）缩放时间轴；factor<1 放大，>1 缩小。 */
-    function pbZoomAt(factor, anchorMs) {
-        var pb = state.pb;
-        if (!pb.dayStart) return;
-        var oldDur = pb.winDur || pb.zoom * 60000;
-        var newDur = Math.max(60000, Math.min(86400000, Math.round(oldDur * factor)));
-        if (newDur === oldDur) return;
-        if (anchorMs == null) anchorMs = pb.winStart + oldDur / 2;
-        var ratio = (anchorMs - pb.winStart) / oldDur;
-        ratio = Math.max(0, Math.min(1, ratio));
-        var dayEnd = pb.dayStart + 86400000;
-        var start = anchorMs - ratio * newDur;
-        pb.winDur = newDur;
-        pb.zoom = Math.round(newDur / 60000 * 10000) / 10000;
-        pb.winStart = Math.max(pb.dayStart, Math.min(start, dayEnd - newDur));
-        if (newDur >= 86400000) {
-            pb.winDur = 86400000;
-            pb.zoom = 1440;
-            pb.winStart = pb.dayStart;
-        }
-        setZoomUi();
-        renderTimeline();
-    }
-
     function setZoomUi() {
         document.querySelectorAll('#pbZoom [data-zoom]').forEach(function (b) {
             b.classList.toggle('primary', String(state.pb.zoom) === b.getAttribute('data-zoom'));
@@ -8415,8 +8391,6 @@
         });
         $('pbPrev').addEventListener('click', function () { pbPan(-1); });
         $('pbNext').addEventListener('click', function () { pbPan(1); });
-        if ($('pbZoomIn')) $('pbZoomIn').addEventListener('click', function () { pbZoomAt(0.5, null); });
-        if ($('pbZoomOut')) $('pbZoomOut').addEventListener('click', function () { pbZoomAt(2, null); });
         var tlSuppressClick = false;
         $('tlTrack').addEventListener('click', function (e) {
             if (tlSuppressClick) { tlSuppressClick = false; return; }
@@ -8477,12 +8451,10 @@
             });
         })();
 
-        /* v2.5.4 时间轴手势：左右拖动/滑动平移（全天视图左右滑动切换日期）、滚轮/双指局部缩放 */
+        /* v2.5.4 时间轴手势：左右拖动/滑动平移（全天视图左右滑动切换前后一天） */
         (function () {
             var track = $('tlTrack');
-            var tl = $('tl');
             var drag = null;
-            var pinch = null;
             function clampStart(start, winDur) {
                 var pb = state.pb;
                 var dayEnd = pb.dayStart + 86400000;
@@ -8490,7 +8462,7 @@
             }
             track.addEventListener('pointerdown', function (e) {
                 if (e.pointerType === 'mouse' && e.button !== 0) return;
-                if (e.touches && e.touches.length > 1) { drag = null; return; }
+                if (e.isPrimary === false) { drag = null; return; }
                 var pb = state.pb;
                 if (!pb.dayStart) return;
                 drag = { id: e.pointerId, x: e.clientX, startX: pb.winStart,
@@ -8498,7 +8470,7 @@
                 try { track.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
             });
             track.addEventListener('pointermove', function (e) {
-                if (pinch || !drag || e.pointerId !== drag.id) return;
+                if (!drag || e.pointerId !== drag.id) return;
                 var dx = e.clientX - drag.x;
                 if (!drag.moved && Math.abs(dx) < 5) return;
                 drag.moved = true;
@@ -8526,52 +8498,6 @@
             }
             track.addEventListener('pointerup', endDrag);
             track.addEventListener('pointercancel', endDrag);
-
-            tl.addEventListener('wheel', function (e) {
-                if (!e.deltaY) return;
-                var pb = state.pb;
-                if (!pb.dayStart) return;
-                var rect = track.getBoundingClientRect();
-                var x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-                var t = pb.winStart + (x / rect.width) * pb.winDur;
-                var factor = e.deltaY > 0 ? 4 / 3 : 3 / 4;
-                e.preventDefault();
-                pbZoomAt(factor, t);
-            }, { passive: false });
-
-            track.addEventListener('touchstart', function (e) {
-                if (e.touches && e.touches.length === 2) {
-                    drag = null;
-                    var pb = state.pb;
-                    var rect = track.getBoundingClientRect();
-                    var x1 = e.touches[0].clientX, x2 = e.touches[1].clientX;
-                    var dist = Math.max(10, Math.abs(x2 - x1));
-                    var midX = Math.max(0, Math.min(rect.width, (x1 + x2) / 2 - rect.left));
-                    pinch = { dist: dist, winDur: pb.winDur, winStart: pb.winStart,
-                        midX: midX, width: rect.width || 640 };
-                }
-            }, { passive: true });
-            track.addEventListener('touchmove', function (e) {
-                if (!pinch || !e.touches || e.touches.length !== 2) return;
-                e.preventDefault();
-                var pb = state.pb;
-                var x1 = e.touches[0].clientX, x2 = e.touches[1].clientX;
-                var dist = Math.max(10, Math.abs(x2 - x1));
-                var newDur = Math.max(60000, Math.min(86400000, Math.round(pinch.winDur * pinch.dist / dist)));
-                var anchor = pinch.winStart + (pinch.midX / pinch.width) * pinch.winDur;
-                var start = anchor - (pinch.midX / pinch.width) * newDur;
-                pb.winDur = newDur;
-                pb.zoom = Math.round(newDur / 60000 * 10000) / 10000;
-                pb.winStart = clampStart(start, newDur);
-                if (newDur >= 86400000) {
-                    pb.winDur = 86400000; pb.zoom = 1440; pb.winStart = pb.dayStart;
-                }
-                setZoomUi();
-                renderTimeline();
-            }, { passive: false });
-            track.addEventListener('touchend', function (e) {
-                if (!e.touches || e.touches.length < 2) pinch = null;
-            }, { passive: true });
         })();
         (function () {
             /** v2.2.5 两个 video 都挂同一组监听：A/B 交替后事件继续生效。 */

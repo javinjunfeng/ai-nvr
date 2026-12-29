@@ -68,6 +68,26 @@ class EventStoreMergeTest {
     }
 
     @Test
+    void mergeFiresMergeListenerWithLatestSnapshot() {
+        EventStore store = new EventStore(dir);
+        AtomicLong fired = new AtomicLong();
+        AtomicLong addFired = new AtomicLong();
+        final EventStore.AlarmEvent[] last = new EventStore.AlarmEvent[1];
+        store.setAddListener(e -> addFired.incrementAndGet());
+        store.addMergeListener(e -> {
+            fired.incrementAndGet();
+            last[0] = e;
+        });
+        store.addOrMergeMotion("d1", "客厅", "检测到画面变化", 0.20, FRAME, 120_000);
+        byte[] newer = new byte[4000];
+        store.addOrMergeMotion("d1", "客厅", "检测到画面变化", 0.30, newer, 120_000);
+        assertEquals(1, fired.get(), "合并路径应触发 mergeListener 以重新分类");
+        assertEquals(1, last[0].repeat(), "回调应收到更新后的事件");
+        assertEquals(0.30, last[0].score(), 1e-9);
+        assertEquals(1, addFired.get(), "mergeListener 不应影响新增通知次数");
+    }
+
+    @Test
     void mergedEventsSurviveReload() {
         EventStore store = new EventStore(dir);
         EventStore.AlarmEvent first = store.addOrMergeMotion("d1", "客厅", "检测到画面变化", 0.20, FRAME, 120_000);

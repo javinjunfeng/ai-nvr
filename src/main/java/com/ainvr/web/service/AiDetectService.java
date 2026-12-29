@@ -44,7 +44,8 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>接入方式：以 {@link EventStore#addListener} 追加式监听 motion 新增事件（带快照者），
  * 入单线程队列异步分类，完成后 {@link EventStore#refine} 原位更新事件类型与检测框——
- * 不阻塞事件写入，也绝不抛异常出监听器。合并事件（repeat）不走 add 路径，天然不重复分类。</p>
+ * 不阻塞事件写入，也绝不抛异常出监听器。运动事件合并（repeat）时快照会被最新帧替换，
+ * 通过 {@link EventStore#addMergeListener} 重新入队分类，保证用的是合并后的最新快照。</p>
  *
  * <p>算力保护：并发分类用 {@link Semaphore} 限 1、队列积压超过 {@link #MAX_PENDING}
  * 时丢弃最旧之外的请求（AI 是尽力而为的增强，不能拖垮录像主业务）。</p>
@@ -140,6 +141,8 @@ public class AiDetectService {
     @PostConstruct
     void register() {
         events.addListener(this::onEvent);
+        // 运动合并会替换为最新快照，需对合并事件重新执行分类/识别
+        events.addMergeListener(this::onEvent);
         log.info("本地 AI 检测已接入（SSD-MobileNetV1，事件快照分类）");
     }
 
