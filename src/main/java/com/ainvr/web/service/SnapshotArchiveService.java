@@ -132,14 +132,7 @@ public class SnapshotArchiveService {
 
     /** 文件系统/共享目录兼容的目录名：非法字符与首尾空白替换，空回落 did，再空回落 "unknown"。 */
     public static String deviceDirName(String deviceName, String did) {
-        String s = deviceName == null ? "" : deviceName.trim();
-        if (s.isEmpty()) {
-            s = did == null ? "" : did.trim();
-        }
-        if (s.isEmpty()) {
-            return "unknown";
-        }
-        return s.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        return com.ainvr.store.DirNames.device(deviceName, did);
     }
 
     /** 归档文件名中的身份片段：替换文件系统非法字符并限制长度。 */
@@ -154,7 +147,7 @@ public class SnapshotArchiveService {
 
     /**
      * 由事件确定性推导归档文件绝对路径（不发起 IO 的纯计算）：
-     * {@code base/yyyy-MM-dd/设备名/HHmmss-{id}-{type}.jpg}。base 为空返回 null。
+     * {@code base/摄像头名/yyyy-MM-dd/HHmmss-{id}-{type}.jpg}。base 为空返回 null。
      */
     public static Path expectedArchivePath(Path base, AlarmEvent e) {
         if (base == null || base.toString().isBlank() || e == null) {
@@ -168,6 +161,23 @@ public class SnapshotArchiveService {
         String identity = EventIdentities.summary(e);
         if (!identity.isBlank()) {
             // 携带识别身份（如「爸爸」「未知猫」），便于在文件管理中直接按人/猫检索
+            name = time + "-" + e.id() + "-" + e.type() + "-" + identityFilePart(identity) + ".jpg";
+        }
+        return base.resolve(deviceDirName(e.deviceName(), e.did())).resolve(day).resolve(name);
+    }
+
+    /** 旧版布局（归档目录/日期/摄像头名/文件），仅用于兼容历史已归档文件的查找。 */
+    static Path legacyArchivePath(Path base, AlarmEvent e) {
+        if (base == null || base.toString().isBlank() || e == null) {
+            return null;
+        }
+        ZoneId zone = ZoneId.systemDefault();
+        Instant instant = Instant.ofEpochMilli(e.createdAt());
+        String day = DAY_DIR.format(LocalDate.ofInstant(instant, zone));
+        String time = FILE_TIME.format(instant.atZone(zone));
+        String name = time + "-" + e.id() + "-" + e.type() + ".jpg";
+        String identity = EventIdentities.summary(e);
+        if (!identity.isBlank()) {
             name = time + "-" + e.id() + "-" + e.type() + "-" + identityFilePart(identity) + ".jpg";
         }
         return base.resolve(day).resolve(deviceDirName(e.deviceName(), e.did())).resolve(name);
@@ -188,8 +198,15 @@ public class SnapshotArchiveService {
         }
         return events.find(eventId)
                 .filter(e -> ARCHIVED_TYPES.contains(e.type()))
-                .map(e -> expectedArchivePath(Path.of(base), e))
-                .filter(p -> p != null && Files.isRegularFile(p));
+                .flatMap(e -> {
+                    Path basePath = Path.of(base);
+                    Path current = expectedArchivePath(basePath, e);
+                    if (current != null && Files.isRegularFile(current)) {
+                        return Optional.of(current);
+                    }
+                    Path legacy = legacyArchivePath(basePath, e);
+                    return legacy != null && Files.isRegularFile(legacy) ? Optional.of(legacy) : Optional.empty();
+                });
     }
 
     @PreDestroy
@@ -207,6 +224,6 @@ public class SnapshotArchiveService {
 
     /** 供设置页展示的说明文案（与前端解耦，单一出处）。 */
     public static List<String> describeLayout() {
-        return List.of("归档目录/yyyy-MM-dd/摄像头名/HHmmss-事件id-类型.jpg");
+        return List.of("归档目录/摄像头名/yyyy-MM-dd/HHmmss-事件id-类型.jpg");
     }
 }

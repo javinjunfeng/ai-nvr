@@ -115,6 +115,35 @@ class RecordingIndexTest {
     }
 
     @Test
+    void 分层目录录像按摄像头日期索引且可解析定位() throws Exception {
+        Path nestedRoot = dir.resolve("nested");
+        Path cameraDay = nestedRoot.resolve("客厅监控").resolve("2026-12-29");
+        Files.createDirectories(cameraDay);
+        String nestedName = "rec-1072813513-010-20261229-120000.mp4";
+        Files.write(cameraDay.resolve(nestedName), "NESTED".getBytes(StandardCharsets.UTF_8));
+        NvrProperties props = new NvrProperties();
+        props.setRecordingDir(nestedRoot.toString());
+        AppSettingsStore settings = Mockito.mock(AppSettingsStore.class);
+        Mockito.when(settings.recordingDir()).thenReturn(nestedRoot.toString());
+        RecordingService svc = new RecordingService(props, null, null, null, settings);
+        awaitIndex(svc);
+        List<Map<String, Object>> out = svc.list(null);
+        assertEquals(1, out.size());
+        assertEquals(nestedName, out.get(0).get("name"));
+        assertEquals(cameraDay.resolve(nestedName).toAbsolutePath().toString(), out.get(0).get("path"),
+                "列表绝对路径应指向 摄像头/日期 子目录");
+        Map<String, Object> tl = svc.timeline("1072813513", "2026-12-29");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> segs = (List<Map<String, Object>>) tl.get("segments");
+        assertEquals(1, segs.size());
+        assertEquals(nestedName, segs.get(0).get("name"));
+        assertEquals(cameraDay.resolve(nestedName).toFile().getCanonicalFile(),
+                svc.resolveFile(nestedName).getCanonicalFile());
+        svc.delete(nestedName);
+        assertFalse(Files.exists(cameraDay.resolve(nestedName)));
+    }
+
+    @Test
     void 目录切换后索引重建() throws Exception {
         service.list(null); // 建立旧目录索引
         Path dir2 = dir.resolve("second");

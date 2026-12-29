@@ -81,7 +81,7 @@ public class RecordingService {
      * 打开都扫。索引化后 API 只读内存；目录 mtime 变化（增删文件）才同步重扫一次，
      * 另有后台定时刷新捕捉正在写入分段的 size 增长。</p>
      */
-    private record SegMeta(long size, long lastModified) {}
+    private record SegMeta(long size, long lastModified, String relPath) {}
 
     private final ConcurrentHashMap<String, SegMeta> segIndex = new ConcurrentHashMap<>();
     /**
@@ -163,17 +163,13 @@ public class RecordingService {
         }
     }
 
-    /** 全量扫描录像目录并重建内存索引（同时清理已不存在的条目）。 */
+    /** 全量扫描录像目录（含 摄像头名/日期 分层目录与旧版根目录平铺）并重建内存索引。 */
     private void refreshIndex() {
         File dir = rootDir;
-        String[] names = dir.list((d, name) ->
-                name.endsWith(".mp4") && FILE_PATTERN.matcher(name).matches());
         ConcurrentHashMap<String, SegMeta> fresh = new ConcurrentHashMap<>();
-        if (names != null) {
-            for (String name : names) {
-                File f = new File(dir, name);
-                fresh.put(name, new SegMeta(f.length(), f.lastModified()));
-            }
+        for (File f : listSegmentFiles(dir)) {
+            String name = f.getName();
+            fresh.put(name, new SegMeta(f.length(), f.lastModified(), relPathOf(dir, f)));
         }
         segIndex.clear();
         segIndex.putAll(fresh);
@@ -185,15 +181,66 @@ public class RecordingService {
         }
     }
 
+    /** 递归列出录像目录下的分段文件（支持 根/摄像头/日期/文件 新布局与旧版根目录平铺）。 */
+    private static List<File> listSegmentFiles(File base) {
+        List<File> out = new ArrayList<>();
+        if (base == null || !base.isDirectory()) {
+            return out;
+        }
+        try (java.util.stream.Stream<java.nio.file.Path> s = Files.walk(base.toPath(), 3)) {
+            s.filter(Files::isRegularFile).forEach(p -> {
+                String n = p.getFileName().toString();
+                if (n.endsWith(".mp4") && FILE_PATTERN.matcher(n).matches()) {
+                    out.add(p.toFile());
+                }
+            });
+        } catch (IOException e) {
+            log.debug("录像目录扫描失败：{}", e.toString());
+        }
+        return out;
+    }
+
+    /** 文件相对录像根目录的路径；无法计算时回落文件名。 */
+    private static String relPathOf(File root, File file) {
+        try {
+            java.nio.file.Path rp = root.toPath().toAbsolutePath().normalize();
+            java.nio.file.Path fp = file.toPath().toAbsolutePath().normalize();
+            if (fp.startsWith(rp)) {
+                return rp.relativize(fp).toString().replace('\\', '/');
+            }
+        } catch (Exception ignore) {
+            // 忽略，回落文件名
+        }
+        return file.getName();
+    }
+
     /** 索引是否已构建完成（供测试与状态查询）。 */
     boolean isIndexReady() {
         return indexReady;
     }
 
-    /** 目录 mtime（高精度）；不可读返回 null。 */
+    /**
+     * 目录结构信号（根目录与一级摄像头子目录的最大 mtime）；不可读返回 null。
+     * 新录像在 摄像头名/日期 目录内写入时由分段回调即时更新索引，此外一级目录 mtime 变化
+     * 可捕获新增摄像头目录/日期目录或旧版根目录直接增删文件。
+     */
     private static java.nio.file.attribute.FileTime dirMtime(File dir) {
         try {
-            return java.nio.file.Files.getLastModifiedTime(dir.toPath());
+            java.nio.file.attribute.FileTime max = java.nio.file.Files.getLastModifiedTime(dir.toPath());
+            File[] kids = dir.listFiles(File::isDirectory);
+            if (kids != null) {
+                for (File k : kids) {
+                    try {
+                        java.nio.file.attribute.FileTime t = java.nio.file.Files.getLastModifiedTime(k.toPath());
+                        if (t.compareTo(max) > 0) {
+                            max = t;
+                        }
+                    } catch (IOException ignore) {
+                        // 子目录可能被并发删除
+                    }
+                }
+            }
+            return max;
         } catch (IOException e) {
             return null;
         }
@@ -305,7 +352,7 @@ public class RecordingService {
             throw ApiException.notFound("设备列表中未找到 did=" + did);
         }
         long seg = segmentSec == null || segmentSec <= 0 ? this.segmentSec : segmentSec;
-        RecordingSink sink = new RecordingSink(did, rootDir, seg, SEGMENT_INDEXER);
+        RecordingSink sink = new RecordingSink(did, rootDir, device.name(), seg, SEGMENT_INDEXER);
         int primed = 0;
         if (preRollSec > 0) {
             List<com.ainvr.miss.MissPacket> preRoll = hub.preRollPackets(did, preRollSec * 1000L);
@@ -399,7 +446,7 @@ public class RecordingService {
 
     /** 用当前 {@link #rootDir} 为摄像头建立录像订阅（不碰持续录像状态），供 start 与切目录重连复用。 */
     private void attach(String did, CameraDevice device, long seg) {
-        RecordingSink sink = new RecordingSink(did, rootDir, seg, SEGMENT_INDEXER);
+        RecordingSink sink = new RecordingSink(did, rootDir, device.name(), seg, SEGMENT_INDEXER);
         hub.subscribe(did, device.model(), connector.openerFor(device), sink);
         active.put(did, sink);
     }
@@ -414,13 +461,14 @@ public class RecordingService {
                 @Override
                 public void onSegmentOpen(String name, File file) {
                     // 文件尚在写入：登记占位（size 取当前值，30s 后台刷新与封段回调会更新）
-                    segIndex.putIfAbsent(name, new SegMeta(file.length(), file.lastModified()));
+                    segIndex.putIfAbsent(name, new SegMeta(file.length(), file.lastModified(),
+                            relPathOf(rootDir, file)));
                     invalidateListCache();
                 }
 
                 @Override
                 public void onSegmentClose(String name, File file, long size, long lastModified) {
-                    segIndex.put(name, new SegMeta(size, lastModified));
+                    segIndex.put(name, new SegMeta(size, lastModified, relPathOf(rootDir, file)));
                     invalidateListCache();
                 }
             };
@@ -532,9 +580,9 @@ public class RecordingService {
         for (RecordingSink sink : active.values()) {
             String cur = sink.currentSegmentName();
             if (cur != null && !cur.isBlank() && !segIndex.containsKey(cur)) {
-                File f = new File(rootDir, cur);
-                if (f.isFile()) {
-                    segIndex.put(cur, new SegMeta(f.length(), f.lastModified()));
+                File f = findSegmentFile(cur);
+                if (f != null && f.isFile()) {
+                    segIndex.put(cur, new SegMeta(f.length(), f.lastModified(), relPathOf(rootDir, f)));
                 }
             }
         }
@@ -560,7 +608,7 @@ public class RecordingService {
                     "size", meta.size(),
                     "lastModified", meta.lastModified(),
                     // v2.3.1 绝对路径：飞牛桌面内供「在文件管理中打开」（openFile）
-                    "path", new File(rootDir, name).toPath().toAbsolutePath().toString(),
+                    "path", segmentFile(name, meta).toPath().toAbsolutePath().toString(),
                     "recording", recording));
         }
         out.sort(Comparator.comparingLong((Map<String, Object> x) -> (long) x.get("lastModified")).reversed());
@@ -677,7 +725,8 @@ public class RecordingService {
             if (!m.matches() || !did.equals(m.group(1))) {
                 continue;
             }
-            File f = new File(rootDir, fname);
+            SegMeta meta = e.getValue();
+            File f = segmentFile(fname, meta);
             if (!f.isFile()) {
                 continue;
             }
@@ -685,7 +734,6 @@ public class RecordingService {
                     LocalDate.parse(m.group(3), NAME_DATE),
                     LocalTime.parse(m.group(4), NAME_TIME));
             long startMs = ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-            SegMeta meta = e.getValue();
             raw.add(new RawSeg(fname, f, startMs, meta.lastModified(),
                     fname.equals(curName), meta.size()));
         }
@@ -722,17 +770,65 @@ public class RecordingService {
         return Math.min(dur, nominalMs + 60_000L);
     }
 
-    /** 安全解析录像文件（禁止路径穿越）。 */
+    /** 安全解析录像文件（禁止路径穿越；支持 摄像头名/日期 分层目录与旧版根目录平铺）。 */
     public File resolveFile(String name) {
         if (name == null || name.contains("/") || name.contains("\\") || name.contains("..")
                 || !name.endsWith(".mp4")) {
             throw ApiException.badRequest("非法文件名");
         }
-        File f = new File(rootDir, name);
-        if (!f.isFile()) {
+        File f = null;
+        SegMeta meta = segIndex.get(name);
+        if (meta != null) {
+            f = segmentFile(name, meta);
+        }
+        if (f == null || !f.isFile()) {
+            // 未入索引 / 旧版平铺文件兜底
+            File legacy = new File(rootDir, name);
+            if (legacy.isFile()) {
+                f = legacy;
+            }
+        }
+        if (f == null || !f.isFile()) {
+            f = findSegmentFile(name);
+        }
+        if (f == null || !f.isFile()) {
             throw ApiException.notFound("录像文件不存在：" + name);
         }
         return f;
+    }
+
+    /** 由索引记录解析分段绝对文件（relPath 越界时回落根目录文件名）。 */
+    private File segmentFile(String name, SegMeta meta) {
+        String rel = meta != null && meta.relPath() != null && !meta.relPath().isBlank()
+                ? meta.relPath() : name;
+        try {
+            java.nio.file.Path root = rootDir.toPath().toAbsolutePath().normalize();
+            File f = root.resolve(rel).normalize().toFile();
+            java.nio.file.Path fp = f.toPath().toAbsolutePath().normalize();
+            if (fp.startsWith(root)) {
+                return f;
+            }
+        } catch (Exception ignore) {
+            // 非法相对路径回落根目录文件名
+        }
+        return new File(rootDir, name);
+    }
+
+    /** 按文件名查找分段文件（索引缺失兜底：遍历 根/摄像头/日期 与旧平铺）。 */
+    private File findSegmentFile(String name) {
+        SegMeta meta = segIndex.get(name);
+        if (meta != null) {
+            File f = segmentFile(name, meta);
+            if (f.isFile()) {
+                return f;
+            }
+        }
+        for (File f : listSegmentFiles(rootDir)) {
+            if (name.equals(f.getName())) {
+                return f;
+            }
+        }
+        return null;
     }
 
     public void delete(String name) {
@@ -916,12 +1012,7 @@ public class RecordingService {
      */
     public Map<String, Object> settingsInfo() {
         File dir = rootDir;
-        long count = 0;
-        File[] fs = dir.listFiles((d, name) ->
-                name.endsWith(".mp4") && FILE_PATTERN.matcher(name).matches());
-        if (fs != null) {
-            count = fs.length;
-        }
+        long count = listSegmentFiles(dir).size();
         Integer segCustom = settingsStore.recordSegmentSec();
         String dirCustom = settingsStore.recordingDir();
         Map<String, Object> m = new LinkedHashMap<>();
@@ -1047,9 +1138,8 @@ public class RecordingService {
             return 0;
         }
         File dir = rootDir;
-        File[] files = dir.listFiles((d, name) ->
-                name.endsWith(".mp4") && FILE_PATTERN.matcher(name).matches());
-        if (files == null || files.length == 0) {
+        List<File> files = listSegmentFiles(dir);
+        if (files.isEmpty()) {
             return 0;
         }
         // 所有正在写入的分段名一律不删（它们的时间戳也很新，双重保险）。
@@ -1119,13 +1209,12 @@ public class RecordingService {
             return 0; // 无法取得卷容量（网络盘等），跳过，避免误删
         }
         long allowed = waterLimitBytes(total);
-        File[] files = dir.listFiles((d, name) ->
-                name.endsWith(".mp4") && FILE_PATTERN.matcher(name).matches());
-        if (files == null || files.length == 0) {
+        List<File> files = listSegmentFiles(dir);
+        if (files.isEmpty()) {
             return 0;
         }
         Set<String> writing = writingSegments();
-        java.util.Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+        files.sort(Comparator.comparingLong(File::lastModified));
         long used = 0;
         for (File f : files) {
             used += f.length();

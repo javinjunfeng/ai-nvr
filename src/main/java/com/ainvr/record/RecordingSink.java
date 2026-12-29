@@ -23,6 +23,8 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
 
     private final String did;
     private final File outDir;
+    /** 摄像头名称；非空时写入 <outDir>/<摄像头名>/<日期>/ 分层目录。 */
+    private final String cameraName;
     private final long segmentSeconds;
 
     private Mp4SegmentRecorder recorder;
@@ -47,7 +49,11 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
     private boolean skipPending;
 
     public RecordingSink(String did, File outDir, long segmentSeconds) {
-        this(did, outDir, segmentSeconds, null);
+        this(did, outDir, null, segmentSeconds, null);
+    }
+
+    public RecordingSink(String did, File outDir, String cameraName, long segmentSeconds) {
+        this(did, outDir, cameraName, segmentSeconds, null);
     }
 
     /**
@@ -57,8 +63,17 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
      */
     public RecordingSink(String did, File outDir, long segmentSeconds,
                          Mp4SegmentRecorder.SegmentListener listener) {
+        this(did, outDir, null, segmentSeconds, listener);
+    }
+
+    /**
+     * 带摄像头名称的构造：录像写入 {@code <outDir>/<摄像头名>/<yyyy-MM-dd>/} 分层目录。
+     */
+    public RecordingSink(String did, File outDir, String cameraName, long segmentSeconds,
+                         Mp4SegmentRecorder.SegmentListener listener) {
         this.did = did;
         this.outDir = outDir;
+        this.cameraName = cameraName == null || cameraName.isBlank() ? null : cameraName.trim();
         this.segmentSeconds = segmentSeconds;
         this.segmentListener = listener;
     }
@@ -111,7 +126,7 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
                 }
                 if (pkt.isVideo()) {
                     if (recorder == null) {
-                        recorder = new Mp4SegmentRecorder(did, outDir, segmentSeconds,
+                        recorder = new Mp4SegmentRecorder(did, outDir, cameraName, segmentSeconds,
                                 pkt.isH265(), OPUS_CHANNELS, segmentListener);
                         recorder.setFirstSegmentBackdateMs(spanMs);
                         recorder.start();
@@ -150,7 +165,7 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
         try {
             if (pkt.isVideo()) {
                 if (recorder == null) {
-                    recorder = new Mp4SegmentRecorder(did, outDir, segmentSeconds,
+                    recorder = new Mp4SegmentRecorder(did, outDir, cameraName, segmentSeconds,
                             pkt.isH265(), OPUS_CHANNELS, segmentListener);
                     recorder.start();
                     log.info("[{}] 开始 MP4 分段录像（{}，{}s/段，目录 {}）",

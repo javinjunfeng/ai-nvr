@@ -524,7 +524,7 @@ public class AinvrApplication {
 
         AtomicReference<LoginSession> sessionRef = new AtomicReference<>(session);
         StreamHub hub = new StreamHub();
-        RecordingSink sink = new RecordingSink(did, dir, segSec);
+        RecordingSink sink = new RecordingSink(did, dir, device.name(), segSec);
         CloudMissOpener opener = new CloudMissOpener(sessionStore, sessionRef, device, "", "hd", "1");
 
         CountDownLatch stopLatch = new CountDownLatch(1);
@@ -587,7 +587,7 @@ public class AinvrApplication {
         java.io.File dir = new java.io.File("recordings");
         AtomicReference<LoginSession> sessionRef = new AtomicReference<>(session);
         StreamHub hub = new StreamHub();
-        RecordingSink rec = new RecordingSink(did, dir, 120);
+        RecordingSink rec = new RecordingSink(did, dir, device.name(), 120);
         AnnexBFileSink raw = new AnnexBFileSink(did, "fanout-" + did + ".h265");
         CloudMissOpener opener = new CloudMissOpener(sessionStore, sessionRef, device, "", "hd", "1");
 

@@ -46,7 +46,8 @@ class SnapshotArchiveServiceTest {
         EventStore.AlarmEvent e = new EventStore.AlarmEvent(42L, "did", "门口:鱼缸", "pet",
                 "info", "t", 0.5, "20261120/42.jpg", ts, false, null, List.of(), 0);
         Path p = SnapshotArchiveService.expectedArchivePath(Path.of("/arch"), e);
-        assertTrue(p.toString().contains("2026-11-20"), "日期目录：" + p);
+        assertEquals(Path.of("/arch/门口_鱼缸/2026-11-20/123456-42-pet.jpg"), p,
+                "应按 摄像头名/日期 分目录：" + p);
         assertTrue(p.endsWith("123456-42-pet.jpg"), "文件名：" + p);
         // 同一事件两次推导完全一致（无随机成分）
         assertEquals(p, SnapshotArchiveService.expectedArchivePath(Path.of("/arch"), e));
@@ -84,9 +85,9 @@ class SnapshotArchiveServiceTest {
         // AI 精化为 person → 触发归档监听
         store.refine(e.id(), "person", List.of(Map.of("label", "person", "type", "person", "score", 0.9)));
         // 异步 worker 落盘：轮询等待（上限 3s）
-        Path day = arch.resolve(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
-                .format(java.time.LocalDate.now()));
-        Path cam = day.resolve(SnapshotArchiveService.deviceDirName("客厅", "d1"));
+        String day = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
+                .format(java.time.LocalDate.now());
+        Path cam = arch.resolve(SnapshotArchiveService.deviceDirName("客厅", "d1")).resolve(day);
         Path target = null;
         for (int i = 0; i < 60 && target == null; i++) {
             Thread.sleep(50);
@@ -109,6 +110,27 @@ class SnapshotArchiveServiceTest {
         // 按事件反查路径
         assertTrue(svc.archivedPathOf(e.id()).isPresent());
         assertTrue(svc.archivedPathOf(999999).isEmpty());
+    }
+
+    @Test
+    void archivedPathOfFallsBackToLegacyDateFirstLayout() throws Exception {
+        Path data = tmp.resolve("data-legacy");
+        Path arch = tmp.resolve("archive-legacy");
+        Files.createDirectories(data);
+        EventStore store = new EventStore(data);
+        AppSettingsStore settings = new AppSettingsStore(data);
+        settings.saveSnapshotArchive(true, arch.toString());
+        SnapshotArchiveService svc = new SnapshotArchiveService(settings, store);
+        long ts = java.time.LocalDateTime.of(2026, 11, 20, 12, 34, 56)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        EventStore.AlarmEvent e = store.add("d1", "客厅", "person", "info", "t", 0.5,
+                jpegBytes(3), List.of());
+        // 用 store 中事件的实际 id/时间构造旧布局文件：日期/摄像头/文件名
+        Path legacyFile = SnapshotArchiveService.legacyArchivePath(arch, e);
+        Files.createDirectories(legacyFile.getParent());
+        Files.write(legacyFile, jpegBytes(3));
+        assertEquals(legacyFile, svc.archivedPathOf(e.id()).orElseThrow(),
+                "新布局不存在时应回退定位旧版 日期/摄像头 布局归档");
     }
 
     @Test

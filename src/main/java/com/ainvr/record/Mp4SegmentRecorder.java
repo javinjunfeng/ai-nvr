@@ -105,6 +105,8 @@ public final class Mp4SegmentRecorder {
 
     private final String did;
     private final File outDir;
+    /** 摄像头名称；非空时按 <outDir>/<摄像头名>/<yyyy-MM-dd>/ 存放分段；为空保持旧版平铺（兼容测试/CLI）。 */
+    private final String cameraName;
     private final long segmentMs;
     private final int videoCodecId;
     private final int audioChannels;
@@ -254,7 +256,13 @@ public final class Mp4SegmentRecorder {
 
     public Mp4SegmentRecorder(String did, File outDir, long segmentSeconds,
                               boolean h265, int audioChannels) throws IOException {
-        this(did, outDir, segmentSeconds, h265, audioChannels, null);
+        this(did, outDir, null, segmentSeconds, h265, audioChannels, null);
+    }
+
+    /** 按摄像头/日期分目录存放的录像器。 */
+    public Mp4SegmentRecorder(String did, File outDir, String cameraName, long segmentSeconds,
+                              boolean h265, int audioChannels) throws IOException {
+        this(did, outDir, cameraName, segmentSeconds, h265, audioChannels, null);
     }
 
     /**
@@ -276,8 +284,14 @@ public final class Mp4SegmentRecorder {
 
     public Mp4SegmentRecorder(String did, File outDir, long segmentSeconds,
                               boolean h265, int audioChannels, SegmentListener listener) throws IOException {
+        this(did, outDir, null, segmentSeconds, h265, audioChannels, listener);
+    }
+
+    public Mp4SegmentRecorder(String did, File outDir, String cameraName, long segmentSeconds,
+                              boolean h265, int audioChannels, SegmentListener listener) throws IOException {
         this.did = did;
         this.outDir = outDir;
+        this.cameraName = cameraName == null || cameraName.isBlank() ? null : cameraName.trim();
         this.segmentMs = segmentSeconds * 1000L;
         this.videoCodecId = h265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
         this.audioChannels = audioChannels;
@@ -291,24 +305,31 @@ public final class Mp4SegmentRecorder {
     private static final Pattern SEGMENT_NAME_PATTERN =
             Pattern.compile("^rec-(.*?)-(\\d+)-\\d{8}-\\d{6}\\.mp4$");
 
-    /** 扫描 outDir 中属于本 did 的分段，返回最大序号（无则 0）。 */
+    /** 扫描已有分段（新布局为 <outDir>/<摄像头名>/<日期>/，旧平铺为 outDir/），返回最大序号。 */
     private long scanExistingMaxSegment() {
-        File[] files = outDir.listFiles();
-        if (files == null) {
+        File base = outDir;
+        if (cameraName != null) {
+            base = new File(outDir, com.ainvr.store.DirNames.device(cameraName, did));
+        }
+        if (!base.isDirectory()) {
             return 0;
         }
-        long max = 0;
-        for (File f : files) {
-            Matcher m = SEGMENT_NAME_PATTERN.matcher(f.getName());
-            if (m.matches() && m.group(1).equals(did)) {
-                try {
-                    max = Math.max(max, Long.parseLong(m.group(2)));
-                } catch (NumberFormatException ignore) {
-                    // 文件名序号异常则忽略
+        final long[] max = {0};
+        try (java.util.stream.Stream<java.nio.file.Path> s = Files.walk(base.toPath(), 2)) {
+            s.filter(Files::isRegularFile).forEach(p -> {
+                Matcher m = SEGMENT_NAME_PATTERN.matcher(p.getFileName().toString());
+                if (m.matches() && m.group(1).equals(did)) {
+                    try {
+                        max[0] = Math.max(max[0], Long.parseLong(m.group(2)));
+                    } catch (NumberFormatException ignore) {
+                        // 文件名序号异常则忽略
+                    }
                 }
-            }
+            });
+        } catch (Exception e) {
+            // 扫描失败按 0 处理，后续新段从 001 开始
         }
-        return max;
+        return max[0];
     }
 
     public synchronized void start() {
@@ -746,11 +767,17 @@ public final class Mp4SegmentRecorder {
     private void openSegment(long startMs, byte[] config) throws IOException {
         long backdateMs = firstSegmentBackdateMs;
         firstSegmentBackdateMs = 0;
+        LocalDateTime segTime = LocalDateTime.now().minusNanos(backdateMs * 1_000_000L);
         String name = String.format("rec-%s-%03d-%s.mp4", did,
                 segmentCounter.incrementAndGet(),
-                LocalDateTime.now().minusNanos(backdateMs * 1_000_000L)
-                        .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
-        File file = new File(outDir, name);
+                segTime.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
+        File segDir = outDir;
+        if (cameraName != null) {
+            segDir = new File(new File(outDir, com.ainvr.store.DirNames.device(cameraName, did)),
+                    com.ainvr.store.DirNames.date(segTime));
+            Files.createDirectories(segDir.toPath());
+        }
+        File file = new File(segDir, name);
 
         outCtx = new AVFormatContext(null);
         int rc = avformat_alloc_output_context2(outCtx, (AVOutputFormat) null, "mp4", file.getAbsolutePath());

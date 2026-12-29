@@ -12,7 +12,7 @@
     <base href="./">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230e1116'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322d3ee'/%3E%3C/svg%3E">
     <title>aiNVR · AI 增强摄像头 NVR</title>
-    <link rel="stylesheet" href="style.css?v=121">
+    <link rel="stylesheet" href="style.css?v=122">
 </head>
 <body>
 
@@ -329,7 +329,7 @@
                 <div class="settings-grid settings-body">
                 <div class="set-card" data-sgroup="storage">
                     <h3>录像存储路径</h3>
-                    <p class="muted small">录像分段（MP4）的保存目录。修改后立即生效：之后的录像写入新目录；正在录制的摄像头会在当前分段正常封段后，于新目录继续录制。已有录像文件不会自动移动，如需合并请手动迁移。</p>
+                    <p class="muted small">录像分段（MP4）的保存目录。修改后立即生效：之后的录像写入新目录；正在录制的摄像头会在当前分段正常封段后，于新目录继续录制。已有录像文件不会自动移动，如需合并请手动迁移。<br>目录布局：<code>录像存储路径/摄像头名称/yyyy-MM-dd/</code>（按摄像头与日期分目录；旧版根目录平铺的录像仍可正常回放与管理）。</p>
                     <label>当前存储目录</label>
                     <div class="set-path" id="setCurDir">—</div>
                     <div class="set-stats" id="setStats"></div>
@@ -354,7 +354,7 @@
                 </div>
                 <div class="set-card" data-sgroup="storage">
                     <h3>事件快照归档</h3>
-                    <p class="muted small">AI 检测命中<strong>人形 / 车辆 / 宠物</strong>的事件快照，按 <code>归档目录/日期/摄像头/</code> 结构自动复制一份到所选目录（复制不改事件库，删除事件不影响归档）。可在飞牛文件管理中直接浏览，也可在事件列表点「打开归档」跳转。</p>
+                    <p class="muted small">AI 检测命中<strong>人形 / 车辆 / 宠物</strong>的事件快照，按 <code>归档目录/摄像头名/日期/</code> 结构自动复制一份到所选目录（复制不改事件库，删除事件不影响归档）。可在飞牛文件管理中直接浏览，也可在事件列表点「打开归档」跳转。</p>
                     <label class="ev-switch"><input type="checkbox" id="setSnapArchEnabled"> 启用快照归档</label>
                     <label>归档目录</label>
                     <div class="set-pick">
@@ -366,7 +366,7 @@
                         <button class="btn" id="btnTestArchiveDir" type="button">校验目录可写</button>
                     </div>
                     <div id="setArchiveMsg" class="muted small"></div>
-                    <p class="muted small">目录布局：<code>归档目录/yyyy-MM-dd/摄像头名/时分秒-事件id-类型.jpg</code>。仅对开启归档<strong>之后</strong>新产生的 AI 事件生效，历史事件不回溯归档。<br>查看入口：①「事件告警」页按类型筛出 AI 人形 / 车辆 / 宠物事件，点事件卡上的<strong>「打开归档」</strong>直达对应文件；②飞牛文件管理中直接浏览归档目录。</p>
+                    <p class="muted small">目录布局：<code>归档目录/摄像头名/yyyy-MM-dd/时分秒-事件id-类型.jpg</code>。仅对开启归档<strong>之后</strong>新产生的 AI 事件生效，历史事件不回溯归档（旧版 日期/摄像头 布局的归档仍可「打开归档」定位）。<br>查看入口：①「事件告警」页按类型筛出 AI 人形 / 车辆 / 宠物事件，点事件卡上的<strong>「打开归档」</strong>直达对应文件；②飞牛文件管理中直接浏览归档目录。</p>
                     <hr class="set-hr">
                     <h3>全部录像文件管理</h3>
                     <p class="muted small">跨摄像头查看 / 批量打包下载 / 批量删除。日常看某个摄像头的录像请从<strong>首页摄像头卡片 → 录像文件</strong>进入。</p>
@@ -1294,9 +1294,9 @@
 <div id="toast" class="toast"></div>
 
 <script src="vendor/hls.min.js"></script>
-<script src="vendor/mp4box.all.min.js?v=121"></script>
-<script type="module" src="vendor/trimapp-bridge.js?v=121"></script>
-<script src="watchdog.js?v=121"></script>
-<script src="app.js?v=121"></script>
+<script src="vendor/mp4box.all.min.js?v=122"></script>
+<script type="module" src="vendor/trimapp-bridge.js?v=122"></script>
+<script src="watchdog.js?v=122"></script>
+<script src="app.js?v=122"></script>
 </body>
 </html>
