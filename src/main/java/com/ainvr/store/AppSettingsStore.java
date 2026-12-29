@@ -654,7 +654,10 @@ public class AppSettingsStore {
                 doubleNum(m, "catThreshold", d.catThreshold()),
                 doubleNum(m, "catMargin", d.catMargin()),
                 intNum(m, "minCatPx", d.minCatPx()),
-                intNum(m, "periodicSec", d.periodicSec()));
+                intNum(m, "periodicSec", d.periodicSec()),
+                str(m, "yunetUrl", d.yunetUrl()),
+                str(m, "sfaceUrl", d.sfaceUrl()),
+                str(m, "catModelUrl", d.catModelUrl()));
     }
 
     /** 保存身份识别配置；与默认值相同的项不落盘。 */
@@ -673,6 +676,9 @@ public class AppSettingsStore {
         if (Double.compare(v.catMargin(), d.catMargin()) != 0) sub.put("catMargin", v.catMargin());
         putIfChanged(sub, "minCatPx", v.minCatPx(), d.minCatPx());
         putIfChanged(sub, "periodicSec", v.periodicSec(), d.periodicSec());
+        putIfChanged(sub, "yunetUrl", v.yunetUrl(), d.yunetUrl());
+        putIfChanged(sub, "sfaceUrl", v.sfaceUrl(), d.sfaceUrl());
+        putIfChanged(sub, "catModelUrl", v.catModelUrl(), d.catModelUrl());
         if (sub.isEmpty()) {
             m.remove(KEY_AI_RECOGNITION);
         } else {
@@ -697,7 +703,8 @@ public class AppSettingsStore {
                 bool(m, "auto", d.auto()),
                 intNum(m, "preSec", d.preSec()),
                 intNum(m, "postSec", d.postSec()),
-                intNum(m, "maxTotalMB", d.maxTotalMB()));
+                intNum(m, "maxTotalMB", d.maxTotalMB()),
+                str(m, "dir", d.dir()));
     }
 
     /** 保存事件成片设置；与默认值相同的项不落盘。 */
@@ -711,12 +718,25 @@ public class AppSettingsStore {
         putIfChanged(sub, "preSec", v.preSec(), d.preSec());
         putIfChanged(sub, "postSec", v.postSec(), d.postSec());
         putIfChanged(sub, "maxTotalMB", v.maxTotalMB(), d.maxTotalMB());
+        putIfChanged(sub, "dir", v.dir(), d.dir());
         if (sub.isEmpty()) {
             m.remove(KEY_CLIP);
         } else {
             m.put(KEY_CLIP, sub);
         }
         persist(m);
+    }
+
+    private static void putIfChanged(Map<String, Object> m, String key, String value, String defaultV) {
+        String v = value == null ? "" : value.trim();
+        String d = defaultV == null ? "" : defaultV.trim();
+        if (!v.equals(d)) {
+            if (v.isEmpty()) {
+                m.remove(key);
+            } else {
+                m.put(key, v);
+            }
+        }
     }
 
     private static void putIfChanged(Map<String, Object> m, String key, int value, int defaultV) {

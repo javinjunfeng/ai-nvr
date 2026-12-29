@@ -44,6 +44,8 @@ public class AccessKeyStore {
     public static final int MAX_LEN = 64;
     /** 解锁/会话密钥派生的域隔离标签，确保其与密码校验哈希（hash）使用不同盐、互不相关。 */
     private static final byte[] UNLOCK_LABEL = "ainvr:unlock-token:v1".getBytes(StandardCharsets.UTF_8);
+    /** v2.5.1 可撤销解锁链接：令牌 = 会话主密钥 XOR mask(linkSalt)，轮换 linkSalt 即可失效旧链接。 */
+    private static final byte[] LINK_MASK_LABEL = "ainvr:link-token:v2".getBytes(StandardCharsets.UTF_8);
 
     private final Path dir;
     private final ObjectMapper mapper = new ObjectMapper()
@@ -102,7 +104,8 @@ public class AccessKeyStore {
         r.iterations = ITERATIONS;
         r.salt = Base64.getEncoder().encodeToString(salt);
         r.hash = Base64.getEncoder().encodeToString(hash);
-        r.urlHash = urlTokenHashB64(password, salt, ITERATIONS);
+        r.linkSalt = newLinkSalt();
+        r.urlHash = tokenHashB64(tokenForPassword(password, r));
         persist(r);
         record = r;
         if (sessionKeyCacheEnabled) {
@@ -145,7 +148,24 @@ public class AccessKeyStore {
         if (r == null) {
             throw new IllegalStateException("尚未设置访问密码");
         }
-        return unlockTokenOf(password, tokenSalt(Base64.getDecoder().decode(r.salt)), r.iterations);
+        return tokenForPassword(password, r);
+    }
+
+    /**
+     * 一键失效当前一键解锁链接（v2.5.1）：轮换随机 linkSalt 并清除 urlHash，使已经发出的
+     * 链接与记住解锁凭证立即失效；旧链接永久失效，之后重新生成会得到新令牌。
+     * 当前已解锁会话不受影响；密码不变。
+     */
+    public synchronized boolean invalidateUnlockLink() {
+        Record r = record;
+        if (r == null) {
+            throw new IllegalStateException("尚未设置访问密码");
+        }
+        r.linkSalt = newLinkSalt();
+        r.urlHash = null;
+        persist(r);
+        log.info("一键解锁链接已失效（已轮换解锁令牌）");
+        return true;
     }
 
     /** 校验 URL 携带的解锁令牌（对其二次哈希做恒定时间比较）；未启用/损坏/为空一律 false。 */
@@ -174,6 +194,14 @@ public class AccessKeyStore {
             byte[] key = Base64.getUrlDecoder().decode(token);
             if (key.length != KEY_BITS / 8) {
                 return Optional.empty();
+            }
+            byte[] mask = linkMask(r.linkSalt);
+            if (mask != null) {
+                byte[] plain = new byte[key.length];
+                for (int i = 0; i < key.length; i++) {
+                    plain[i] = (byte) (key[i] ^ mask[i]);
+                }
+                key = plain;
             }
             return Optional.of(key);
         } catch (Exception e) {
@@ -212,10 +240,8 @@ public class AccessKeyStore {
 
     /** 令牌与令牌哈希共享同一次 PBKDF2 派生（hash = SHA-256(token)，无需再派生一遍）。 */
     private String doRegenerateUnlockToken(char[] password, Record r) {
-        byte[] tokenKey = pbkdf2(password, tokenSalt(Base64.getDecoder().decode(r.salt)), r.iterations, KEY_BITS);
-        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(tokenKey);
-        String expectedHash = Base64.getEncoder().encodeToString(
-                sha256(token.getBytes(StandardCharsets.UTF_8)));
+        String token = tokenForPassword(password, r);
+        String expectedHash = tokenHashB64(token);
         if (!expectedHash.equals(r.urlHash)) {
             r.urlHash = expectedHash;
             persist(r);
@@ -257,7 +283,8 @@ public class AccessKeyStore {
         nr.iterations = ITERATIONS;
         nr.salt = Base64.getEncoder().encodeToString(salt);
         nr.hash = Base64.getEncoder().encodeToString(hash);
-        nr.urlHash = urlTokenHashB64(newPassword, salt, ITERATIONS);
+        nr.linkSalt = newLinkSalt();
+        nr.urlHash = tokenHashB64(tokenForPassword(newPassword, nr));
         persist(nr);
         record = nr;
         if (sessionKeyCacheEnabled) {
@@ -283,14 +310,49 @@ public class AccessKeyStore {
     }
 
     /** 落盘的是“令牌的 SHA-256”，避免 access.json 中直接存放可立即使用的解锁令牌。 */
-    private static String urlTokenHashB64(char[] password, byte[] baseSalt, int iterations) {
-        String token = unlockTokenOf(password, tokenSalt(baseSalt), iterations);
+    private static String tokenHashB64(String token) {
         return Base64.getEncoder().encodeToString(sha256(token.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static String unlockTokenOf(char[] password, byte[] salt, int iterations) {
-        byte[] key = pbkdf2(password, salt, iterations, KEY_BITS);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(key);
+    /**
+     * 按当前记录推导解锁令牌：有 linkSalt 时令牌 = 会话主密钥 XOR mask(linkSalt)
+     * （轮换 linkSalt 即失效旧链接）；旧记录（linkSalt 为空）沿用原令牌格式保持兼容。
+     */
+    private static String tokenForPassword(char[] password, Record r) {
+        byte[] sessionKey = deriveSessionKey(password,
+                tokenSalt(Base64.getDecoder().decode(r.salt)), r.iterations);
+        byte[] mask = linkMask(r.linkSalt);
+        if (mask != null) {
+            byte[] tokenBytes = new byte[sessionKey.length];
+            for (int i = 0; i < sessionKey.length; i++) {
+                tokenBytes[i] = (byte) (sessionKey[i] ^ mask[i]);
+            }
+            sessionKey = tokenBytes;
+        }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(sessionKey);
+    }
+
+    /** 生成随机 linkSalt（标准 base64）；每次失效/设密/改密轮换。 */
+    private String newLinkSalt() {
+        byte[] salt = new byte[SALT_BYTES];
+        random.nextBytes(salt);
+        return Base64.getEncoder().encodeToString(salt);
+    }
+
+    /** linkSalt → 32 字节掩码；为空或损坏返回 null（兼容旧记录）。 */
+    private static byte[] linkMask(String linkSalt) {
+        if (linkSalt == null || linkSalt.isBlank()) {
+            return null;
+        }
+        try {
+            byte[] salt = Base64.getDecoder().decode(linkSalt);
+            byte[] mixed = new byte[LINK_MASK_LABEL.length + salt.length];
+            System.arraycopy(LINK_MASK_LABEL, 0, mixed, 0, LINK_MASK_LABEL.length);
+            System.arraycopy(salt, 0, mixed, LINK_MASK_LABEL.length, salt.length);
+            return sha256(mixed);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static byte[] deriveSessionKey(char[] password, byte[] salt, int iterations) {
@@ -418,5 +480,7 @@ public class AccessKeyStore {
         public String hash;
         /** URL 解锁令牌的二次 SHA-256（标准 base64）；旧版本文件可能为 null。 */
         public String urlHash;
+        /** v2.5.1 可撤销解锁链接的随机掩码盐；旧版本文件可能为 null（沿用旧令牌格式）。 */
+        public String linkSalt;
     }
 }

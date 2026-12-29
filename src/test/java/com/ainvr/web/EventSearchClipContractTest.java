@@ -38,6 +38,7 @@ class EventSearchClipContractTest {
                 "缺少事件片段播放弹层");
         assertTrue(html.contains("id=\"setClipEnabled\"") && html.contains("id=\"btnSaveClip\""),
                 "设置页缺少事件成片开关/保存按钮");
+        assertTrue(html.contains("id=\"setClipDir\""), "设置页缺少独立成片存储目录输入");
         assertTrue(js.contains("function evClipActions"), "缺少事件卡片片段操作按钮");
         assertTrue(js.contains("data-evact=\"clipplay\""), "缺少播放片段按钮标记");
         assertTrue(js.contains("function generateEvClip") && js.contains("function playEvClip"),

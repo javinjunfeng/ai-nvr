@@ -67,14 +67,17 @@ class IdentityRecognitionWebTest {
                 "threshold", settings.recognitionSettings().threshold(),
                 "margin", settings.recognitionSettings().margin(),
                 "minFacePx", settings.recognitionSettings().minFacePx(),
+                "yunetUrl", settings.recognitionSettings().yunetUrl(),
+                "sfaceUrl", settings.recognitionSettings().sfaceUrl(),
                 "yunetReady", false, "sfaceReady", false,
                 "downloading", false, "modelsDir", dir.resolve("models").toString()));
-        Mockito.when(face.startModelDownload()).thenReturn(false);
+        Mockito.when(face.startModelDownload(Mockito.anyBoolean())).thenReturn(false);
         cat = Mockito.mock(CatRecognitionService.class);
-        Mockito.when(cat.status()).thenReturn(Map.of(
+        Mockito.when(cat.status()).thenAnswer(inv -> Map.of(
                 "catReady", false, "catDownloading", false,
-                "catModelUrl", "", "catDownloadProgress", 0));
-        Mockito.when(cat.startModelDownload()).thenReturn(false);
+                "catModelUrl", settings.recognitionSettings().catModelUrl(),
+                "catDownloadProgress", 0));
+        Mockito.when(cat.startModelDownload(Mockito.anyBoolean())).thenReturn(false);
         aiDetect = Mockito.mock(AiDetectService.class);
         identityMvc = MockMvcBuilders.standaloneSetup(
                         new IdentityController(identities, events, face, cat, aiDetect))
@@ -118,6 +121,39 @@ class IdentityRecognitionWebTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"periodicSec\":4000}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void recognitionConfigAcceptsCustomModelUrlsAndForceDownload() throws Exception {
+        recognitionMvc.perform(put("/api/ai/recognition/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"yunetUrl\":\"https://mirror.example.com/yunet.onnx\","
+                                + "\"sfaceUrl\":\"https://mirror.example.com/sface.onnx\","
+                                + "\"catModelUrl\":\"https://mirror.example.com/cat.onnx\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.yunetUrl").value("https://mirror.example.com/yunet.onnx"))
+                .andExpect(jsonPath("$.sfaceUrl").value("https://mirror.example.com/sface.onnx"))
+                .andExpect(jsonPath("$.catModelUrl").value("https://mirror.example.com/cat.onnx"));
+        com.ainvr.store.RecognitionSettings saved = new AppSettingsStore(dir).recognitionSettings();
+        assertTrue("https://mirror.example.com/yunet.onnx".equals(saved.yunetUrl()));
+        assertTrue("https://mirror.example.com/sface.onnx".equals(saved.sfaceUrl()));
+        assertTrue("https://mirror.example.com/cat.onnx".equals(saved.catModelUrl()));
+
+        recognitionMvc.perform(put("/api/ai/recognition/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"yunetUrl\":\"ftp://bad.example/yunet.onnx\"}"))
+                .andExpect(status().isBadRequest());
+        recognitionMvc.perform(put("/api/ai/recognition/config")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"catModelUrl\":\"not a url\"}"))
+                .andExpect(status().isBadRequest());
+
+        recognitionMvc.perform(post("/api/ai/recognition/download-models")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"force\":true}"))
+                .andExpect(status().isOk());
+        Mockito.verify(face).startModelDownload(true);
+        Mockito.verify(cat).startModelDownload(true);
     }
 
     @Test

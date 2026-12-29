@@ -139,6 +139,25 @@ class AccessGateFlowTest {
     }
 
     @Test
+    void invalidateUnlockLinkCallsKeyStoreAndRequiresPasswordSetup() {
+        AccessKeyStore keys = keyStoreConfigured(true);
+        when(keys.invalidateUnlockLink()).thenReturn(true);
+        AccessController controller = new AccessController(keys, mock(SessionHolder.class),
+                new TokenSessionManager());
+        Map<String, Object> m = controller.invalidateUnlockLink();
+        assertEquals(Boolean.TRUE, m.get("ok"));
+        assertEquals(Boolean.TRUE, m.get("invalidated"));
+        org.mockito.Mockito.verify(keys).invalidateUnlockLink();
+
+        AccessKeyStore unconfigured = mock(AccessKeyStore.class);
+        when(unconfigured.isConfigured()).thenReturn(false);
+        AccessController c2 = new AccessController(unconfigured, mock(SessionHolder.class),
+                new TokenSessionManager());
+        ApiException ex = assertThrows(ApiException.class, c2::invalidateUnlockLink);
+        assertEquals(400, ex.getStatus());
+    }
+
+    @Test
     void unlockPassesTrimmedPasswordCharsToKeyStore() {
         AccessKeyStore keys = mock(AccessKeyStore.class);
         when(keys.isConfigured()).thenReturn(true);

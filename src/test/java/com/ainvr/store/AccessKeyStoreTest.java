@@ -175,6 +175,34 @@ class AccessKeyStoreTest {
     }
 
     @Test
+    void invalidateUnlockLinkRotatesTokenAndKeepsSessionKey(@TempDir Path tempDir) throws Exception {
+        AccessKeyStore store = new AccessKeyStore(tempDir);
+        char[] pw = "link-pw-123".toCharArray();
+        store.setup(pw);
+        String oldToken = store.regenerateUnlockToken(pw);
+        assertTrue(store.verifyUnlockToken(oldToken));
+        assertArrayEquals(store.sessionKey(pw), store.verifyUnlockTokenAndGetKey(oldToken).orElseThrow());
+
+        assertTrue(store.invalidateUnlockLink());
+        assertFalse(store.verifyUnlockToken(oldToken), "失效后旧链接立即不可用");
+        assertFalse(store.verifyUnlockTokenAndGetKey(oldToken).isPresent());
+        assertFalse(Files.readString(tempDir.resolve("access.json")).contains("urlHash"), "失效后应清除 urlHash");
+
+        // 重新生成得到新令牌，旧令牌仍保持失效
+        String fresh = store.regenerateUnlockToken(pw);
+        assertNotEquals(oldToken, fresh, "失效后重新生成的链接令牌应改变");
+        assertTrue(store.verifyUnlockToken(fresh));
+        assertFalse(store.verifyUnlockToken(oldToken), "重新生成后旧链接仍应失效");
+        assertArrayEquals(store.sessionKey(pw), store.verifyUnlockTokenAndGetKey(fresh).orElseThrow(),
+                "新令牌仍应解码回同一会话主密钥");
+
+        // 重启后失效状态持久化
+        AccessKeyStore reloaded = new AccessKeyStore(tempDir);
+        assertFalse(reloaded.verifyUnlockToken(oldToken));
+        assertTrue(reloaded.verifyUnlockToken(fresh));
+    }
+
+    @Test
     void verifyUnlockTokenAndGetKeyReturnsDerivedSessionKey(@TempDir Path tempDir) {
         AccessKeyStore store = new AccessKeyStore(tempDir);
         char[] pw = "link-pw-123".toCharArray();

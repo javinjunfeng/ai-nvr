@@ -59,22 +59,50 @@ public class ClipStore {
 
     private final Path eventsDir;
     private final Path clipsDir;
-    private final Path tmpDir;
     private final Path logFile;
+    /** 可选自定义成片目录（settings.clip.dir），为空时使用默认 clipsDir。 */
+    private final java.util.function.Supplier<String> customDir;
     private final ObjectMapper mapper = new ObjectMapper();
     private final LinkedHashMap<Long, ClipRecord> clips = new LinkedHashMap<>();
     private long lineCount = 0;
 
     public ClipStore() {
-        this(DataDir.get());
+        this(DataDir.get(), null);
     }
 
     public ClipStore(Path dataDir) {
+        this(dataDir, null);
+    }
+
+    public ClipStore(Path dataDir, java.util.function.Supplier<String> customDir) {
         this.eventsDir = dataDir.resolve("events");
         this.clipsDir = eventsDir.resolve(CLIPS_DIR);
-        this.tmpDir = clipsDir.resolve(TMP_DIR);
+        this.customDir = customDir;
         this.logFile = eventsDir.resolve(LOG_FILE);
         load();
+    }
+
+    /** 配置的自定义成片目录；未配置/非法时返回 null。 */
+    private Path customRoot() {
+        if (customDir == null) {
+            return null;
+        }
+        String s = customDir.get();
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        try {
+            Path p = java.nio.file.Paths.get(s.trim());
+            return p.isAbsolute() ? p.normalize() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 当前生效的成片根目录（自定义优先，否则默认 events/clips）。 */
+    public Path activeRoot() {
+        Path c = customRoot();
+        return c != null ? c : clipsDir;
     }
 
     public synchronized Optional<ClipRecord> get(long eventId) {
@@ -117,27 +145,41 @@ public class ClipStore {
     }
 
     public Path tempDir() {
+        Path tmp = activeRoot().resolve(TMP_DIR);
         try {
-            Files.createDirectories(tmpDir);
+            Files.createDirectories(tmp);
         } catch (IOException e) {
             log.debug("成片临时目录创建失败：{}", e.toString());
         }
-        return tmpDir;
+        return tmp;
     }
 
-    /** 新片段相对路径（按事件日分目录，避免单目录文件过多）。 */
+    /**
+     * 新片段路径：按事件日分目录，避免单目录文件过多。未配置自定义目录时返回相对路径
+     * （历史格式）；配置了自定义目录时返回该目录下的绝对路径，切换目录后旧片段仍可定位。
+     */
     public String relPathFor(long eventId, long epochMs) {
-        return LocalDate.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault()).format(DAY)
+        String rel = LocalDate.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault()).format(DAY)
                 + "/" + eventId + ".mp4";
+        Path c = customRoot();
+        return c != null ? c.resolve(rel).toString() : rel;
     }
 
-    /** 相对路径 → 绝对路径；非法/越界返回 null。 */
+    /** 相对/绝对路径 → 绝对路径；相对路径始终按默认目录解析（兼容旧记录），非法/越界返回 null。 */
     public Path filePath(String rel) {
         if (rel == null || rel.isBlank()) {
             return null;
         }
-        Path p = clipsDir.resolve(rel).normalize();
-        return p.startsWith(clipsDir) ? p : null;
+        try {
+            Path raw = java.nio.file.Paths.get(rel);
+            if (raw.isAbsolute()) {
+                return raw.normalize();
+            }
+            Path p = clipsDir.resolve(rel).normalize();
+            return p.startsWith(clipsDir) ? p : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**

@@ -121,7 +121,8 @@ public class CatRecognitionService {
     public Map<String, Object> status() {
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
         m.put("catReady", Files.isRegularFile(modelPath()));
-        m.put("catModelUrl", DEFAULT_MODEL_URL);
+        m.put("catModelUrl", effectiveModelUrl());
+        m.put("catModelDefaultUrl", DEFAULT_MODEL_URL);
         m.put("catDownloading", downloading);
         if (downloading) {
             m.put("catDownloadReceived", dlReceived);
@@ -135,26 +136,38 @@ public class CatRecognitionService {
         return m;
     }
 
+    /** 生效的猫模型下载地址：配置了自定义地址则用自定义，否则用内置默认。 */
+    public String effectiveModelUrl() {
+        String u = settingsStore.recognitionSettings().catModelUrl();
+        return u == null || u.isBlank() ? DEFAULT_MODEL_URL : u.trim();
+    }
+
     /** 开始后台下载猫特征模型；已存在或下载中返回 false。 */
     public synchronized boolean startModelDownload() {
+        return startModelDownload(false);
+    }
+
+    /** force=true 时覆盖重新下载已有模型（用于切换自定义下载地址后重试）。 */
+    public synchronized boolean startModelDownload(boolean force) {
         if (downloading) {
             return false;
         }
-        if (Files.isRegularFile(modelPath())) {
+        if (!force && Files.isRegularFile(modelPath())) {
             return false;
         }
+        String url = effectiveModelUrl();
         downloading = true;
         dlError = null;
         dlReceived = 0;
         dlTotal = 0;
-        Thread t = new Thread(this::runDownload, "cat-model-download");
+        Thread t = new Thread(() -> runDownload(url), "cat-model-download");
         t.setDaemon(true);
         t.start();
-        log.info("开始下载猫个体识别模型：{}", DEFAULT_MODEL_URL);
+        log.info("开始下载猫个体识别模型：{}", url);
         return true;
     }
 
-    private void runDownload() {
+    private void runDownload(String url) {
         Path dst = modelPath();
         Path tmp = dst.resolveSibling(dst.getFileName() + ".part");
         try {
@@ -163,7 +176,7 @@ public class CatRecognitionService {
                     .followRedirects(HttpClient.Redirect.NORMAL)
                     .connectTimeout(Duration.ofSeconds(20))
                     .build();
-            HttpRequest req = HttpRequest.newBuilder(URI.create(DEFAULT_MODEL_URL))
+            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofMinutes(20))
                     .header("User-Agent", "aiNVR/2.5")
                     .GET().build();

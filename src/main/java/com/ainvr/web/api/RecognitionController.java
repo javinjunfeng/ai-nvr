@@ -41,7 +41,8 @@ public class RecognitionController {
     public record ConfigRequest(Boolean enabled, Boolean personEnabled, Boolean catEnabled,
                                 Double threshold, Double margin, Integer minFacePx,
                                 Double catThreshold, Double catMargin, Integer minCatPx,
-                                Integer periodicSec) {
+                                Integer periodicSec, String yunetUrl, String sfaceUrl,
+                                String catModelUrl) {
     }
 
     @PutMapping("/config")
@@ -75,6 +76,11 @@ public class RecognitionController {
                 && (req.periodicSec() < 0 || req.periodicSec() > 3600)) {
             throw ApiException.badRequest("periodicSec 必须在 0 ~ 3600 秒之间");
         }
+        if (req != null) {
+            validateModelUrl("yunetUrl", req.yunetUrl());
+            validateModelUrl("sfaceUrl", req.sfaceUrl());
+            validateModelUrl("catModelUrl", req.catModelUrl());
+        }
         RecognitionSettings next = new RecognitionSettings(
                 req == null || req.enabled() == null ? cur.enabled() : req.enabled(),
                 req == null || req.personEnabled() == null ? cur.personEnabled() : req.personEnabled(),
@@ -85,16 +91,43 @@ public class RecognitionController {
                 req == null || req.catThreshold() == null ? cur.catThreshold() : req.catThreshold(),
                 req == null || req.catMargin() == null ? cur.catMargin() : req.catMargin(),
                 req == null || req.minCatPx() == null ? cur.minCatPx() : req.minCatPx(),
-                req == null || req.periodicSec() == null ? cur.periodicSec() : req.periodicSec());
+                req == null || req.periodicSec() == null ? cur.periodicSec() : req.periodicSec(),
+                req == null || req.yunetUrl() == null ? cur.yunetUrl() : req.yunetUrl(),
+                req == null || req.sfaceUrl() == null ? cur.sfaceUrl() : req.sfaceUrl(),
+                req == null || req.catModelUrl() == null ? cur.catModelUrl() : req.catModelUrl());
         settingsStore.saveRecognitionSettings(next);
         return mergedStatus();
     }
 
-    /** 下载缺失的人脸模型（YuNet + SFace）与猫识别模型（NekoNet）。 */
+    private static void validateModelUrl(String name, String url) {
+        if (url == null || url.isBlank()) {
+            return;
+        }
+        String u = url.trim();
+        if (u.length() > 2000) {
+            throw ApiException.badRequest(name + " 过长（最多 2000 字符）");
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(u);
+            String scheme = uri.getScheme();
+            if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))
+                    || uri.getHost() == null || uri.getHost().isBlank()) {
+                throw new IllegalArgumentException("bad");
+            }
+        } catch (IllegalArgumentException e) {
+            throw ApiException.badRequest(name + " 必须是有效的 http/https 地址");
+        }
+    }
+
+    public record DownloadRequest(Boolean force) {
+    }
+
+    /** 下载缺失的人脸模型（YuNet + SFace）与猫识别模型（NekoNet）；force=true 覆盖重下。 */
     @PostMapping("/download-models")
-    public Map<String, Object> downloadModels() {
-        boolean startedFace = faceRecognition.startModelDownload();
-        boolean startedCat = catRecognition.startModelDownload();
+    public Map<String, Object> downloadModels(@RequestBody(required = false) DownloadRequest req) {
+        boolean force = req != null && Boolean.TRUE.equals(req.force());
+        boolean startedFace = faceRecognition.startModelDownload(force);
+        boolean startedCat = catRecognition.startModelDownload(force);
         Map<String, Object> st = mergedStatus();
         boolean downloading = Boolean.TRUE.equals(st.get("downloading"))
                 || Boolean.TRUE.equals(st.get("catDownloading"));

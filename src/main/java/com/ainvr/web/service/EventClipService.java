@@ -87,6 +87,11 @@ public class EventClipService {
     @PreDestroy
     public void shutdown() {
         worker.shutdownNow();
+        try {
+            worker.awaitTermination(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // ===================== 自动成片 =====================
@@ -182,8 +187,9 @@ public class EventClipService {
         ClipRecord rec = new ClipRecord(eventId, event.did(), rel, ClipStore.STATUS_QUEUED,
                 start, end, 0L, 0L, "", old == null ? now : old.createdAt(), now);
         clips.put(rec);
+        Map<String, Object> queued = statusMap(eventId);
         scheduleJob(eventId, 0L);
-        return statusMap(eventId);
+        return queued;
     }
 
     /** 片段状态快照，供事件列表与状态接口使用。 */

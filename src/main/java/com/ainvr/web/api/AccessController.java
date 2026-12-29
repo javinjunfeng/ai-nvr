@@ -173,6 +173,26 @@ public class AccessController {
         return m;
     }
 
+    /**
+     * 一键失效当前一键解锁链接（v2.5.1）：已发出的链接与记住解锁凭证立即失效，
+     * 重新生成会得到新令牌；当前已解锁会话不受影响。
+     */
+    @PostMapping("/unlock-link/invalidate")
+    public Map<String, Object> invalidateUnlockLink() {
+        if (!keyStore.isConfigured()) {
+            throw ApiException.badRequest("尚未设置访问密码");
+        }
+        try {
+            keyStore.invalidateUnlockLink();
+        } catch (IllegalStateException e) {
+            throw ApiException.badRequest(e.getMessage());
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("ok", true);
+        m.put("invalidated", true);
+        return m;
+    }
+
     /** 取请求携带的令牌会话；没有（或令牌已失效）则当场签发一条新会话，保证登录/解锁流程可继续。 */
     private TokenSession obtainSession(HttpServletRequest request) {
         TokenSession session = TokenSessionFilter.currentSession(request);

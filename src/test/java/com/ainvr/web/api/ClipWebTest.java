@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -65,6 +66,22 @@ class ClipWebTest {
         mvc.perform(put("/api/events/clip/config").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"preSec\":99}"))
                 .andExpect(status().isBadRequest());
+
+        // 独立成片存储目录：接受绝对路径，拒绝相对路径
+        Path custom = dir.resolve("custom-clips");
+        mvc.perform(put("/api/events/clip/config").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dir\":\"" + custom.toString().replace("\\", "\\\\") + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dir").value(custom.toString()));
+        assertEquals(custom.toString(), new AppSettingsStore(dir).clipSettings().dir());
+        assertTrue(Files.isDirectory(custom), "保存后应自动创建成片目录");
+        mvc.perform(put("/api/events/clip/config").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dir\":\"relative/clips\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/events/clip/config").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dir\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dir").value(""));
     }
 
     @Test

@@ -163,8 +163,10 @@ public class FaceRecognitionService {
         m.put("yunetReady", Files.isRegularFile(yunetPath()));
         m.put("sfaceReady", Files.isRegularFile(sfacePath()));
         m.put("modelsDir", modelsDir.toAbsolutePath().toString());
-        m.put("yunetUrl", DEFAULT_YUNET_URL);
-        m.put("sfaceUrl", DEFAULT_SFACE_URL);
+        m.put("yunetUrl", effectiveYunetUrl());
+        m.put("sfaceUrl", effectiveSfaceUrl());
+        m.put("yunetDefaultUrl", DEFAULT_YUNET_URL);
+        m.put("sfaceDefaultUrl", DEFAULT_SFACE_URL);
         m.put("downloading", downloading);
         if (downloading) {
             m.put("downloadReceived", dlReceived);
@@ -187,35 +189,56 @@ public class FaceRecognitionService {
         return modelsDir.resolve(SFACE_FILE);
     }
 
+    /** 生效的 YuNet 下载地址：配置了自定义地址则用自定义，否则用内置默认。 */
+    public String effectiveYunetUrl() {
+        String u = settingsStore.recognitionSettings().yunetUrl();
+        return u == null || u.isBlank() ? DEFAULT_YUNET_URL : u.trim();
+    }
+
+    /** 生效的 SFace 下载地址。 */
+    public String effectiveSfaceUrl() {
+        String u = settingsStore.recognitionSettings().sfaceUrl();
+        return u == null || u.isBlank() ? DEFAULT_SFACE_URL : u.trim();
+    }
+
     /** 开始后台下载缺失的人脸模型；全部就绪时返回 false。 */
     public synchronized boolean startModelDownload() {
+        return startModelDownload(false);
+    }
+
+    /** force=true 时覆盖重新下载已有模型（用于切换自定义下载地址后重试）。 */
+    public synchronized boolean startModelDownload(boolean force) {
         if (downloading) {
             return false;
         }
-        boolean needYunet = !Files.isRegularFile(yunetPath());
-        boolean needSface = !Files.isRegularFile(sfacePath());
+        boolean needYunet = force || !Files.isRegularFile(yunetPath());
+        boolean needSface = force || !Files.isRegularFile(sfacePath());
         if (!needYunet && !needSface) {
             return false;
         }
+        String yunetUrl = effectiveYunetUrl();
+        String sfaceUrl = effectiveSfaceUrl();
         downloading = true;
         dlError = null;
         dlReceived = 0;
         dlTotal = 0;
-        Thread t = new Thread(() -> runDownload(needYunet, needSface), "face-model-download");
+        Thread t = new Thread(() -> runDownload(needYunet, needSface, yunetUrl, sfaceUrl),
+                "face-model-download");
         t.setDaemon(true);
         t.start();
-        log.info("开始下载人脸识别模型（yunet={}, sface={}）", needYunet, needSface);
+        log.info("开始下载人脸识别模型（yunet={}, sface={}, yunetUrl={}, sfaceUrl={}）",
+                needYunet, needSface, yunetUrl, sfaceUrl);
         return true;
     }
 
-    private void runDownload(boolean needYunet, boolean needSface) {
+    private void runDownload(boolean needYunet, boolean needSface, String yunetUrl, String sfaceUrl) {
         try {
             Files.createDirectories(modelsDir);
             if (needYunet) {
-                downloadOne(DEFAULT_YUNET_URL, yunetPath(), MIN_YUNET_BYTES);
+                downloadOne(yunetUrl, yunetPath(), MIN_YUNET_BYTES);
             }
             if (needSface) {
-                downloadOne(DEFAULT_SFACE_URL, sfacePath(), MIN_SFACE_BYTES);
+                downloadOne(sfaceUrl, sfacePath(), MIN_SFACE_BYTES);
             }
             synchronized (inferenceLock) {
                 closeQuietly(yunetSession);

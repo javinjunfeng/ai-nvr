@@ -106,18 +106,20 @@ public class ClipController {
     }
 
     public record ClipConfigRequest(Boolean enabled, Boolean auto, Integer preSec,
-                                    Integer postSec, Integer maxTotalMB) {
+                                    Integer postSec, Integer maxTotalMB, String dir) {
     }
 
     @PutMapping("/events/clip/config")
     public ClipSettings updateConfig(@RequestBody(required = false) ClipConfigRequest req) {
         ClipSettings cur = settingsStore.clipSettings();
+        String dir = req == null || req.dir() == null ? cur.dir() : validateDir(req.dir());
         ClipSettings next = new ClipSettings(
                 req == null || req.enabled() == null ? cur.enabled() : req.enabled(),
                 req == null || req.auto() == null ? cur.auto() : req.auto(),
                 req == null || req.preSec() == null ? cur.preSec() : req.preSec(),
                 req == null || req.postSec() == null ? cur.postSec() : req.postSec(),
-                req == null || req.maxTotalMB() == null ? cur.maxTotalMB() : req.maxTotalMB());
+                req == null || req.maxTotalMB() == null ? cur.maxTotalMB() : req.maxTotalMB(),
+                dir);
         if (req != null && req.preSec() != null && (req.preSec() < 0 || req.preSec() > 60)) {
             throw ApiException.badRequest("preSec 必须在 0..60 秒之间");
         }
@@ -130,5 +132,37 @@ public class ClipController {
         }
         settingsStore.saveClipSettings(next);
         return settingsStore.clipSettings();
+    }
+
+    /** 校验独立成片目录：空白表示使用默认目录；否则必须是可创建/可写的绝对路径。 */
+    private static String validateDir(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty()) {
+            return "";
+        }
+        java.nio.file.Path p;
+        try {
+            p = java.nio.file.Paths.get(s);
+        } catch (Exception e) {
+            throw ApiException.badRequest("成片目录路径无效：" + e.getMessage());
+        }
+        if (!p.isAbsolute()) {
+            throw ApiException.badRequest("成片目录必须是绝对路径（如 /vol3/clips）");
+        }
+        p = p.normalize();
+        try {
+            if (java.nio.file.Files.exists(p) && !java.nio.file.Files.isDirectory(p)) {
+                throw ApiException.badRequest("成片目录路径已被文件占用：" + p);
+            }
+            java.nio.file.Files.createDirectories(p);
+            if (!java.nio.file.Files.isWritable(p)) {
+                throw ApiException.badRequest("成片目录不可写：" + p);
+            }
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw ApiException.badRequest("成片目录无法创建或不可写：" + p + "（" + e.getMessage() + "）");
+        }
+        return p.toString();
     }
 }

@@ -40,10 +40,11 @@ public class NvrConfig {
         return new EventStore();
     }
 
-    /** 事件独立成片库：启动时重放 events/clips.jsonl。 */
+    /** 事件独立成片库：启动时重放 events/clips.jsonl；支持设置页指定独立存储目录。 */
     @Bean
-    public ClipStore clipStore() {
-        return new ClipStore();
+    public ClipStore clipStore(AppSettingsStore settings) {
+        return new ClipStore(com.ainvr.store.DataDir.get(),
+                () -> settings.clipSettings().dir());
     }
 
     /** 身份库：家庭成员人脸特征与样本缩略图。 */

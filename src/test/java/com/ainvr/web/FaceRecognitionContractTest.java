@@ -29,10 +29,23 @@ class FaceRecognitionContractTest {
                 "缺少身份列表/事件选图身份选择");
         assertTrue(html.contains("id=\"btnIdentityEnrollSelected\""), "缺少从监控事件加入身份按钮");
         assertTrue(html.contains("默认关闭"), "人脸识别应说明默认关闭");
+        assertTrue(html.contains("id=\"setYunetUrl\"") && html.contains("id=\"setSfaceUrl\"")
+                        && html.contains("id=\"setCatModelUrl\""),
+                "设置页缺少可自定义的识别模型下载地址输入");
+        assertTrue(html.contains("id=\"setFaceMinPx\"") && html.contains("id=\"setCatMargin\"")
+                        && html.contains("id=\"setCatMinPx\""),
+                "设置页缺少完整识别参数输入");
+        assertTrue(html.contains("id=\"setFaceRecForce\""), "设置页缺少强制重新下载选项");
+        assertTrue(html.contains("人脸相似度阈值") && html.contains("家猫相似度阈值")
+                        && html.contains("定时抽帧识别间隔"),
+                "设置页每个识别参数应带可见说明");
 
         assertTrue(js.contains("function loadFaceRecSettings"), "缺少人脸识别设置加载逻辑");
         assertTrue(js.contains("api/ai/recognition/config"), "缺少人脸识别配置接口调用");
         assertTrue(js.contains("api/ai/recognition/download-models"), "缺少人脸模型下载接口调用");
+        assertTrue(js.contains("function faceRecBody") && js.contains("yunetUrl")
+                        && js.contains("catModelUrl"),
+                "缺少识别模型自定义下载地址提交逻辑");
         assertTrue(js.contains("api/identities"), "缺少身份库接口调用");
         assertTrue(js.contains("function openIdentityModal") && js.contains("function uploadIdentityFiles"),
                 "缺少身份库弹窗与上传逻辑");

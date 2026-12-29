@@ -12,7 +12,7 @@
     <base href="./">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230e1116'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322d3ee'/%3E%3C/svg%3E">
     <title>aiNVR · AI 增强摄像头 NVR</title>
-    <link rel="stylesheet" href="style.css?v=117">
+    <link rel="stylesheet" href="style.css?v=118">
 </head>
 <body>
 
@@ -460,6 +460,11 @@
                         <input type="number" id="setClipMaxMB" min="100" max="102400" step="100">
                         <button class="btn" id="btnSaveClip" type="button">保存成片设置</button>
                     </div>
+                    <label>独立成片存储目录（绝对路径，留空使用数据目录/events/clips）</label>
+                    <div class="set-edit">
+                        <input type="text" id="setClipDir" placeholder="如 /vol3/事件成片（留空=默认目录）" autocomplete="off">
+                        <span class="muted small">仅影响之后新生成的片段；历史片段仍按原路径访问与清理</span>
+                    </div>
                     <p class="muted small" id="setClipHint">片段依赖录像（持续录像或运动自动录像）；无录像时按需生成会提示无录像。超出容量从最旧片段开始清理，事件删除时片段一并删除。</p>
                     <label class="ev-switch"><input type="checkbox" id="setMotionSchedule"> 仅在指定时段侦测（如仅夜间；支持跨午夜）</label>
                     <div class="set-edit" id="setMotionScheduleRow" hidden>
@@ -555,7 +560,9 @@
                     <div class="set-edit">
                         <input type="password" id="setLinkPw" autocomplete="current-password" placeholder="输入当前访问密码以生成链接">
                         <button class="btn" id="btnGenLink" type="button">生成链接</button>
+                        <button class="btn soft-danger" id="btnInvalidateLink" type="button">一键失效</button>
                     </div>
+                    <p class="muted small">一键失效后，已发出的解锁链接与各设备“记住解锁”凭证立即作废（当前已解锁会话不受影响）；需要时重新生成新链接即可。</p>
                     <div id="setLinkBox" class="link-box" hidden style="margin-top:8px;">
                         <div class="link-row">
                             <input type="text" id="setLinkText" readonly>
@@ -718,12 +725,57 @@
                     <p class="muted small">对运动事件中的人形目标做家庭成员人脸识别（YuNet + SFace），并对猫目标做家猫个体识别（NekoNet 128 维特征，需先下载 AI 目标检测模型）。模型约 62MB 按需下载，本地离线推理，不上传云端。</p>
                     <div class="set-edit">
                         <label class="ev-switch inline"><input type="checkbox" id="setFaceRecEnabled"> 启用身份识别（默认关闭）</label>
+                    </div>
+                    <p class="muted small">总开关：关闭后不进行任何人脸/家猫身份推理，已有事件与身份库数据保留。</p>
+                    <div class="set-edit">
                         <label class="ev-switch inline"><input type="checkbox" id="setPersonRecEnabled"> 人员人脸</label>
                         <label class="ev-switch inline"><input type="checkbox" id="setCatRecEnabled"> 家猫个体</label>
-                        <input type="number" id="setFaceThreshold" min="0.30" max="0.90" step="0.01" title="人脸相似度阈值（默认 0.55）">
-                        <input type="number" id="setFaceMargin" min="0" max="0.30" step="0.01" title="人脸与第二名的间隔（默认 0.05）">
-                        <input type="number" id="setCatThreshold" min="0.30" max="0.95" step="0.01" title="猫特征相似度阈值（默认 0.60）">
-                        <input type="number" id="setFacePeriodicSec" min="0" max="3600" step="5" title="定时抽帧识别间隔（秒，0=关闭，默认 0）">
+                    </div>
+                    <p class="muted small">人员人脸：对 AI 检测到的人形/人脸做家庭成员匹配（未注册显示「陌生人」）；家猫个体：对 AI 检测到的猫做个体匹配（未注册显示「未知猫」）。</p>
+                    <label>人脸相似度阈值（0.30～0.90，默认 0.55）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setFaceThreshold" min="0.30" max="0.90" step="0.01" title="余弦相似度达到该值才判定为已知成员">
+                        <span class="muted small">越高越严格：误认少但漏认多；建议 0.50～0.65</span>
+                    </div>
+                    <label>人脸身份间隔（0～0.30，默认 0.05）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setFaceMargin" min="0" max="0.30" step="0.01" title="第一名与第二名的相似度差值需达到该值">
+                        <span class="muted small">第一名需领先第二名至少该差值，避免在两位成员之间误判</span>
+                    </div>
+                    <label>人脸最小像素（16～240，默认 32）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setFaceMinPx" min="16" max="240" step="4" title="小于该像素宽度的人脸不参与识别">
+                        <span class="muted small">画面中人脸较小时可调低（会增加耗时），远景建议保持 32～48</span>
+                    </div>
+                    <label>家猫相似度阈值（0.30～0.95，默认 0.60）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setCatThreshold" min="0.30" max="0.95" step="0.01" title="猫特征余弦相似度达到该值才判定为已知家猫">
+                        <span class="muted small">猫个体特征差异较细，误认多可调高，漏认多可调低</span>
+                    </div>
+                    <label>家猫身份间隔（0～0.30，默认 0.05）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setCatMargin" min="0" max="0.30" step="0.01" title="第一只猫与第二只的相似度差值需达到该值">
+                        <span class="muted small">第一名需领先第二名至少该差值，避免多猫家庭误判</span>
+                    </div>
+                    <label>猫最小像素（16～600，默认 48）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setCatMinPx" min="16" max="600" step="8" title="小于该像素的猫框不参与个体识别">
+                        <span class="muted small">猫在画面中较小时可调低，建议 40～80</span>
+                    </div>
+                    <label>定时抽帧识别间隔（秒，0～3600，0=关闭，默认 0）</label>
+                    <div class="set-edit">
+                        <input type="number" id="setFacePeriodicSec" min="0" max="3600" step="5" title="按周期对在线摄像头抽帧识别，同一身份 60 秒内不重复写事件">
+                        <span class="muted small">0 表示关闭定时识别，仅事件触发/手动扫描时识别；开启后按此间隔扫描在线摄像头</span>
+                    </div>
+                    <label>模型下载地址（留空使用内置默认 GitHub 地址，可填镜像地址）</label>
+                    <div class="set-edit">
+                        <input type="text" id="setYunetUrl" placeholder="YuNet 人脸检测模型 URL（约 227KB）" autocomplete="off">
+                        <input type="text" id="setSfaceUrl" placeholder="SFace 人脸特征模型 URL（约 37MB）" autocomplete="off">
+                        <input type="text" id="setCatModelUrl" placeholder="NekoNet 家猫特征模型 URL（约 24MB）" autocomplete="off">
+                    </div>
+                    <p class="muted small">分别对应：YuNet 负责人脸检测定位，SFace 负责 128 维人脸特征，NekoNet 负责 128 维家猫特征；支持 http/https，需返回 ONNX 模型文件。</p>
+                    <div class="set-edit">
+                        <label class="ev-switch inline"><input type="checkbox" id="setFaceRecForce"> 重新下载（覆盖已有模型）</label>
                         <button class="btn primary" id="btnSaveFaceRec" type="button">保存</button>
                         <button class="btn" id="btnFaceRecModels" type="button">下载识别模型</button>
                         <button class="btn" id="btnOpenIdentities" type="button">身份库</button>
@@ -1199,9 +1251,9 @@
 <div id="toast" class="toast"></div>
 
 <script src="vendor/hls.min.js"></script>
-<script src="vendor/mp4box.all.min.js?v=117"></script>
-<script type="module" src="vendor/trimapp-bridge.js?v=117"></script>
-<script src="watchdog.js?v=117"></script>
-<script src="app.js?v=117"></script>
+<script src="vendor/mp4box.all.min.js?v=118"></script>
+<script type="module" src="vendor/trimapp-bridge.js?v=118"></script>
+<script src="watchdog.js?v=118"></script>
+<script src="app.js?v=118"></script>
 </body>
 </html>

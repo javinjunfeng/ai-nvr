@@ -81,6 +81,37 @@ class ClipStoreTest {
     }
 
     @Test
+    void customDirStoresNewClipsSeparatelyAndKeepsLegacyRelativeClips() throws Exception {
+        Path custom = dir.resolve("custom-clips");
+        java.util.concurrent.atomic.AtomicReference<String> setting =
+                new java.util.concurrent.atomic.AtomicReference<>("");
+        ClipStore store = new ClipStore(dir, setting::get);
+        long now = System.currentTimeMillis();
+
+        String legacyRel = store.relPathFor(1, now);
+        assertFalse(Path.of(legacyRel).isAbsolute(), "未配置目录时使用默认相对路径");
+        Path legacyFile = store.filePath(legacyRel);
+        assertTrue(legacyFile.startsWith(dir.resolve("events/clips")));
+
+        setting.set(custom.toString());
+        String customRel = store.relPathFor(2, now);
+        assertTrue(Path.of(customRel).isAbsolute(), "配置独立目录后应保存绝对路径");
+        Path customFile = store.filePath(customRel);
+        assertTrue(customFile.normalize().startsWith(custom.normalize()));
+        Files.createDirectories(customFile.getParent());
+        Files.write(customFile, new byte[]{1, 2, 3});
+        store.put(new ClipStore.ClipRecord(2, "d1", customRel, ClipStore.STATUS_READY,
+                now - 1000, now, 1000, 3, "", now - 1000, now));
+        assertTrue(store.get(2).isPresent());
+        assertTrue(Files.isRegularFile(customFile));
+        assertTrue(store.tempDir().startsWith(custom));
+        assertTrue(store.filePath(legacyRel).startsWith(dir.resolve("events/clips")),
+                "历史相对路径片段仍指向默认目录");
+        assertTrue(store.remove(2));
+        assertFalse(Files.exists(customFile));
+    }
+
+    @Test
     void relPathRejectsTraversal() {
         ClipStore store = new ClipStore(dir);
         assertEquals(null, store.filePath("../evil.mp4"));

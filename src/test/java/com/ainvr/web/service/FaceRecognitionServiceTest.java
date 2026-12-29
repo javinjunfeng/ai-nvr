@@ -54,4 +54,42 @@ class FaceRecognitionServiceTest {
         assertTrue(r.margin() <= 0.30);
         assertTrue(r.minFacePx() <= 240);
     }
+
+    @Test
+    void customModelUrlsOverrideDefaultsInStatusAndPersist() {
+        AppSettingsStore settings = new AppSettingsStore(dir);
+        RecognitionSettings custom = new RecognitionSettings(true, true, true,
+                0.55, 0.05, 32, 0.60, 0.05, 48, 30,
+                "https://mirror.example/yunet.onnx",
+                "https://mirror.example/sface.onnx",
+                "https://mirror.example/cat.onnx");
+        settings.saveRecognitionSettings(custom);
+        RecognitionSettings reloaded = new AppSettingsStore(dir).recognitionSettings();
+        assertTrue("https://mirror.example/yunet.onnx".equals(reloaded.yunetUrl()));
+        assertTrue("https://mirror.example/sface.onnx".equals(reloaded.sfaceUrl()));
+        assertTrue("https://mirror.example/cat.onnx".equals(reloaded.catModelUrl()));
+        assertTrue(reloaded.periodicSec() == 30);
+
+        IdentityStore identities = new IdentityStore(dir);
+        FaceRecognitionService face = new FaceRecognitionService(identities, settings,
+                dir.resolve("models-empty"));
+        try {
+            Map<String, Object> st = face.status();
+            assertTrue("https://mirror.example/yunet.onnx".equals(st.get("yunetUrl")));
+            assertTrue("https://mirror.example/sface.onnx".equals(st.get("sfaceUrl")));
+            assertTrue("https://mirror.example/yunet.onnx".equals(face.effectiveYunetUrl()));
+            assertTrue("https://mirror.example/sface.onnx".equals(face.effectiveSfaceUrl()));
+        } finally {
+            face.shutdown();
+        }
+        CatRecognitionService cat = new CatRecognitionService(identities, settings,
+                dir.resolve("models-empty"));
+        try {
+            Map<String, Object> st = cat.status();
+            assertTrue("https://mirror.example/cat.onnx".equals(st.get("catModelUrl")));
+            assertTrue("https://mirror.example/cat.onnx".equals(cat.effectiveModelUrl()));
+        } finally {
+            cat.shutdown();
+        }
+    }
 }

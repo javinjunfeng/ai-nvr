@@ -665,6 +665,26 @@
         if (v) { copyText(v); }
     }
 
+    /* 一键失效当前一键解锁链接：旧链接与记住解锁凭证立即作废，当前会话不受影响。 */
+    async function invalidateUnlockLink() {
+        if (!confirm('确认失效当前一键解锁链接？\n\n已发出的解锁链接与各设备“记住解锁”凭证将立即作废（当前已解锁会话不受影响）；需要时请重新生成新链接。')) return;
+        var btn = $('btnInvalidateLink');
+        if (btn) btn.disabled = true;
+        try {
+            await api('api/access/unlock-link/invalidate', { method: 'POST' });
+            clearRemember();
+            if ($('setLinkText')) $('setLinkText').value = '';
+            if ($('setLinkBox')) $('setLinkBox').hidden = true;
+            if ($('setPwError')) { $('setPwError').hidden = true; $('setPwError').textContent = ''; }
+            toast('一键解锁链接已失效，旧链接与记住解锁凭证均不可用', 'ok');
+        } catch (e) {
+            if (e.status === 401) { scheduleGateRelock(); return; }
+            showPwError(e.message || '失效失败');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
     /* ---------- v1.2.7 首页概览（/api/dashboard，30 秒刷新） ---------- */
     function statSet(numId, subId, value, sub, cls) {
         var n = $(numId), s = $(subId);
@@ -2146,8 +2166,26 @@
         if ($('setCatRecEnabled')) $('setCatRecEnabled').checked = r.catEnabled !== false;
         $('setFaceThreshold').value = r.threshold != null ? r.threshold : 0.55;
         $('setFaceMargin').value = r.margin != null ? r.margin : 0.05;
+        if ($('setFaceMinPx')) $('setFaceMinPx').value = r.minFacePx != null ? r.minFacePx : 32;
         if ($('setCatThreshold')) $('setCatThreshold').value = r.catThreshold != null ? r.catThreshold : 0.60;
+        if ($('setCatMargin')) $('setCatMargin').value = r.catMargin != null ? r.catMargin : 0.05;
+        if ($('setCatMinPx')) $('setCatMinPx').value = r.minCatPx != null ? r.minCatPx : 48;
         if ($('setFacePeriodicSec')) $('setFacePeriodicSec').value = r.periodicSec != null ? r.periodicSec : 0;
+        if ($('setYunetUrl')) {
+            $('setYunetUrl').value = r.yunetUrl || '';
+            $('setYunetUrl').placeholder = r.yunetDefaultUrl
+                ? ('默认：' + r.yunetDefaultUrl) : 'YuNet 人脸检测模型 URL';
+        }
+        if ($('setSfaceUrl')) {
+            $('setSfaceUrl').value = r.sfaceUrl || '';
+            $('setSfaceUrl').placeholder = r.sfaceDefaultUrl
+                ? ('默认：' + r.sfaceDefaultUrl) : 'SFace 人脸特征模型 URL';
+        }
+        if ($('setCatModelUrl')) {
+            $('setCatModelUrl').value = r.catModelUrl || '';
+            $('setCatModelUrl').placeholder = r.catModelDefaultUrl
+                ? ('默认：' + r.catModelDefaultUrl) : 'NekoNet 家猫特征模型 URL';
+        }
         var st = $('faceModelState');
         if (st) st.textContent = faceRecModelText(r);
         var hint = $('setFaceRecHint');
@@ -2181,26 +2219,38 @@
         }
     }
 
-    async function saveFaceRecSettings() {
-        var body = {
+    function faceRecBody() {
+        return {
             enabled: $('setFaceRecEnabled').checked,
             personEnabled: $('setPersonRecEnabled') ? $('setPersonRecEnabled').checked : true,
             catEnabled: $('setCatRecEnabled') ? $('setCatRecEnabled').checked : true,
             threshold: Number($('setFaceThreshold').value),
             margin: Number($('setFaceMargin').value),
+            minFacePx: $('setFaceMinPx') ? Number($('setFaceMinPx').value) : 32,
             catThreshold: $('setCatThreshold') ? Number($('setCatThreshold').value) : 0.60,
-            periodicSec: $('setFacePeriodicSec') ? Number($('setFacePeriodicSec').value) : 0
+            catMargin: $('setCatMargin') ? Number($('setCatMargin').value) : 0.05,
+            minCatPx: $('setCatMinPx') ? Number($('setCatMinPx').value) : 48,
+            periodicSec: $('setFacePeriodicSec') ? Number($('setFacePeriodicSec').value) : 0,
+            yunetUrl: $('setYunetUrl') ? ($('setYunetUrl').value || '').trim() : '',
+            sfaceUrl: $('setSfaceUrl') ? ($('setSfaceUrl').value || '').trim() : '',
+            catModelUrl: $('setCatModelUrl') ? ($('setCatModelUrl').value || '').trim() : ''
         };
+    }
+
+    async function saveFaceRecSettings(silent) {
+        var body = faceRecBody();
         try {
             var r = await api('api/ai/recognition/config', {
                 method: 'PUT', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
             });
             renderFaceRec(r || {});
-            toast('人脸识别设置已保存并立即生效', 'ok');
+            if (!silent) toast('人脸识别设置已保存并立即生效', 'ok');
+            return r || {};
         } catch (e) {
-            if (e.status === 401) { scheduleGateRelock(); return; }
-            toast('保存人脸识别设置失败：' + e.message, 'err');
+            if (e.status === 401) { scheduleGateRelock(); return null; }
+            if (!silent) toast('保存人脸识别设置失败：' + e.message, 'err');
+            throw e;
         }
     }
 
@@ -2208,11 +2258,18 @@
         var btn = $('btnFaceRecModels');
         if (btn) btn.disabled = true;
         try {
-            var r = await api('api/ai/recognition/download-models', { method: 'POST' });
+            // 先保存当前填写（含自定义模型下载地址），再按配置地址下载
+            await saveFaceRecSettings(true);
+            var force = $('setFaceRecForce') ? !!$('setFaceRecForce').checked : false;
+            var r = await api('api/ai/recognition/download-models', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ force: force })
+            });
             renderFaceRec(r || {});
-            toast('已开始下载人脸识别模型', 'ok');
+            toast('已开始下载识别模型', 'ok');
         } catch (e) {
-            toast('下载人脸模型失败：' + e.message, 'err');
+            if (e.status === 401) { scheduleGateRelock(); return; }
+            toast('下载识别模型失败：' + e.message, 'err');
             loadFaceRecSettings();
         }
     }
@@ -6342,6 +6399,7 @@
             $('setClipPre').value = c.preSec != null ? c.preSec : 15;
             $('setClipPost').value = c.postSec != null ? c.postSec : 30;
             $('setClipMaxMB').value = c.maxTotalMB != null ? c.maxTotalMB : 2048;
+            if ($('setClipDir')) $('setClipDir').value = c.dir || '';
         } catch (e) {
             if ($('setClipHint')) $('setClipHint').textContent = '读取成片设置失败：' + e.message;
         }
@@ -6353,7 +6411,8 @@
             auto: $('setClipAuto').checked,
             preSec: Number($('setClipPre').value),
             postSec: Number($('setClipPost').value),
-            maxTotalMB: Number($('setClipMaxMB').value)
+            maxTotalMB: Number($('setClipMaxMB').value),
+            dir: $('setClipDir') ? ($('setClipDir').value || '').trim() : ''
         };
         try {
             await api('api/events/clip/config', {
@@ -7702,6 +7761,7 @@
         $('btnUnlock').addEventListener('click', submitUnlock);
         $('btnGenLink').addEventListener('click', genUnlockLink);
         $('btnCopyLink').addEventListener('click', copyUnlockLink);
+        if ($('btnInvalidateLink')) $('btnInvalidateLink').addEventListener('click', invalidateUnlockLink);
         $('setupPw1').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('setupPw2').focus(); });
         $('setupPw2').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitSetup(); });
         $('lockPw').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitUnlock(); });
