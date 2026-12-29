@@ -216,6 +216,8 @@ public final class Mp4SegmentRecorder {
     private volatile boolean started;
     private volatile boolean running;
     private volatile Throwable fatal;
+    private volatile long lastWriteMs;
+    private long writtenBytes;
 
     // 每段输出资源（录制线程独占）
     private AVFormatContext outCtx;
@@ -403,6 +405,14 @@ public final class Mp4SegmentRecorder {
         return segmentCounter.get();
     }
 
+    public boolean failed() {
+        return fatal != null || (running && worker != null && !worker.isAlive());
+    }
+
+    public long lastWriteMs() {
+        return lastWriteMs;
+    }
+
     /** 当前正在写入的分段文件名；无（尚未开始/已封段/已停止）时返回 null。 */
     public String currentSegmentName() {
         return currentSegmentName;
@@ -413,6 +423,24 @@ public final class Mp4SegmentRecorder {
     // ------------------------------------------------------------------
 
     private void run() {
+        try {
+            recordFrames();
+        } catch (Throwable failure) {
+            fatal = failure;
+            log.error("[{}] MP4 录像线程异常", did, failure);
+        } finally {
+            running = false;
+            videoQueue.clear();
+            audioQueue.clear();
+            closeSegment();
+            freeAudioChain();
+            if (videoPkt != null) av_packet_free(videoPkt);
+            if (audioPkt != null) av_packet_free(audioPkt);
+            log.info("[{}] 录像结束，共生成 {} 个分段", did, segmentCounter.get());
+        }
+    }
+
+    private void recordFrames() throws IOException, InterruptedException {
         av_log_set_level(AV_LOG_ERROR);
         videoPkt = av_packet_alloc();
         audioPkt = av_packet_alloc();
@@ -426,34 +454,12 @@ public final class Mp4SegmentRecorder {
             }
         }
 
-        try {
-            while (true) {
-                VideoFrame vf = videoQueue.take();
-                if (vf == EOF) {
-                    break;
-                }
-                // 上游每个视频包即一个完整访问单元（真机已验证 1:1），直接转 4 字节长度前缀 AVCC
-                processAccessUnit(vf.data, vf.outMs);
-            }
-            // EOF：写尽音频
-            flushAudio(Long.MAX_VALUE);
-        } catch (Throwable t) {
-            fatal = t;
-            log.error("[{}] MP4 录像线程异常：{}", did, t.toString(), t);
-        } finally {
-            // 关键：worker 退出（无论正常/异常/OOM）立即拒绝新帧入队，
-            // 否则 feed 侧继续填充无界队列，重演 67 万帧 / 902MB 的 OOM
-            running = false;
-            videoQueue.clear();
-            audioQueue.clear();
-            closeSegment();
-            freeAudioChain();
-            av_packet_unref(videoPkt);
-            av_packet_unref(audioPkt);
-            av_packet_free(videoPkt);
-            av_packet_free(audioPkt);
-            log.info("[{}] 录像结束，共生成 {} 个分段", did, segmentCounter.get());
+        while (true) {
+            VideoFrame frame = videoQueue.take();
+            if (frame == EOF) break;
+            processAccessUnit(frame.data, frame.outMs);
         }
+        flushAudio(Long.MAX_VALUE);
     }
 
     /**
@@ -530,10 +536,14 @@ public final class Mp4SegmentRecorder {
         av_packet_rescale_ts(videoPkt, TB_MS, outVideo.time_base());
         videoPkt.stream_index(outVideo.index());
         int wr = av_interleaved_write_frame(outCtx, videoPkt);
-        if (wr < 0) {
-            log.warn("[{}] 写视频帧失败 rc={}", did, wr);
-        }
         av_packet_unref(videoPkt);
+        if (wr < 0 || outPb.error() < 0) {
+            throw new IOException("写视频帧失败 rc=" + wr + ", io=" + outPb.error());
+        }
+        if (outPb.bytes_written() > writtenBytes) {
+            writtenBytes = outPb.bytes_written();
+            lastWriteMs = System.currentTimeMillis();
+        }
     }
 
     /** 把输出时间戳不超过 {@code upToMs} 的已缓存音频帧按序写出。 */
@@ -856,9 +866,10 @@ public final class Mp4SegmentRecorder {
         av_dict_set(opt, "movflags", "frag_keyframe+empty_moov+default_base_moof", 0);
         int wh = avformat_write_header(outCtx, opt);
         av_dict_free(opt);
-        if (wh < 0) {
+        if (wh < 0 || outPb.error() < 0) {
             throw new IOException("write_header(fMP4) 失败：" + file);
         }
+        writtenBytes = 0;
         segmentStartMs = startMs;
         lastVideoRelMs = -1;
         currentSegmentName = name;
@@ -875,7 +886,7 @@ public final class Mp4SegmentRecorder {
     }
 
     private void closeSegment() {
-        if (outCtx == null) {
+        if (outCtx == null || outCtx.isNull()) {
             return;
         }
         // 先清除“录制中”标记：从此刻起该文件已是完成段（trailer 写入期间也不应再标记为录制中）。
@@ -883,13 +894,13 @@ public final class Mp4SegmentRecorder {
         currentSegmentName = null;
         try {
             // 刷出编码器残余样本（不足 frame_size 的尾帧），保证段尾音频完整
-            drainAac(true);
+            if (closedName != null) drainAac(true);
         } catch (Throwable t) {
             log.warn("[{}] 刷出 AAC 尾帧异常：{}", did, t.toString());
         }
         freeSegmentAudio();
         try {
-            int trc = av_write_trailer(outCtx);
+            int trc = closedName == null ? 0 : av_write_trailer(outCtx);
             if (trc < 0) {
                 log.warn("[{}] av_write_trailer 返回 rc={}", did, trc);
             }
@@ -897,7 +908,7 @@ public final class Mp4SegmentRecorder {
             log.warn("[{}] 写 trailer 异常：{}", did, t.toString());
         }
         try {
-            avio_closep(outCtx.pb());
+            if (outPb != null && !outPb.isNull()) avio_closep(outPb);
             // 置空 pb，避免随后 avformat_free_context 对同一 AVIOContext 双重释放
             outCtx.pb((AVIOContext) null);
         } catch (Throwable ignore) {

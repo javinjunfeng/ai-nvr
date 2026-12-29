@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Clock;
 
 /**
  * 录像消费者：订阅 StreamHub，把视频/音频写入 {@link Mp4SegmentRecorder} 的分段 MP4。
@@ -27,14 +28,15 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
     private final String cameraName;
     private final long segmentSeconds;
 
-    private Mp4SegmentRecorder recorder;
+    private volatile Mp4SegmentRecorder recorder;
+    private final Clock clock;
+    private final long startedAt;
+    private volatile long retryAt;
+    private volatile long previousWriteMs;
+    private long backoffMs = 2000;
+    private boolean closed;
     /** 分段生命周期回调（透传给 {@link Mp4SegmentRecorder}，可为 null）。 */
     private final Mp4SegmentRecorder.SegmentListener segmentListener;
-    /**
-     * 前摇预录首段命名回拨：运动触发时第一段实际内容早于当前时刻，文件名时间需回拨
-     * 预录跨度，否则时间轴/事件导出会把起点误标为触发时刻（v2.3.4）。
-     */
-    private long firstSegmentBackdateMs;
     private int currentGen;
     private int reconnects;
     private long videoPackets;
@@ -71,7 +73,14 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
      */
     public RecordingSink(String did, File outDir, String cameraName, long segmentSeconds,
                          Mp4SegmentRecorder.SegmentListener listener) {
+        this(did, outDir, cameraName, segmentSeconds, listener, Clock.systemUTC());
+    }
+
+    RecordingSink(String did, File outDir, String cameraName, long segmentSeconds,
+                  Mp4SegmentRecorder.SegmentListener listener, Clock clock) {
         this.did = did;
+        this.clock = clock;
+        this.startedAt = clock.millis();
         this.outDir = outDir;
         this.cameraName = cameraName == null || cameraName.isBlank() ? null : cameraName.trim();
         this.segmentSeconds = segmentSeconds;
@@ -119,33 +128,11 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
         }
         long spanMs = (minTs != Long.MAX_VALUE && maxTs >= minTs) ? maxTs - minTs : 0L;
         int fed = 0;
-        try {
-            for (MissPacket pkt : packets) {
-                if (pkt == null || pkt.payload() == null || pkt.payload().length == 0) {
-                    continue;
-                }
-                if (pkt.isVideo()) {
-                    if (recorder == null) {
-                        recorder = new Mp4SegmentRecorder(did, outDir, cameraName, segmentSeconds,
-                                pkt.isH265(), OPUS_CHANNELS, segmentListener);
-                        recorder.setFirstSegmentBackdateMs(spanMs);
-                        recorder.start();
-                        log.info("[{}] 开始 MP4 分段录像（前摇预录 {}ms，{}，{}s/段，目录 {}）",
-                                did, spanMs, pkt.isH265() ? "H.265" : "H.264", segmentSeconds,
-                                outDir.getAbsolutePath());
-                    }
-                    recorder.feedVideo(pkt.payload(), pkt.timestampMs());
-                    videoPackets++;
-                    videoBytes += pkt.payload().length;
-                    fed++;
-                } else if (pkt.codecId() == MissCommands.CODEC_OPUS && recorder != null) {
-                    recorder.feedAudio(pkt.payload(), pkt.timestampMs());
-                    audioPackets++;
-                    fed++;
-                }
+        for (MissPacket packet : packets) {
+            if (packet != null && packet.payload() != null && packet.payload().length > 0
+                    && feed(packet, spanMs)) {
+                fed++;
             }
-        } catch (IOException e) {
-            throw new RuntimeException("录像写入失败：" + e.getMessage(), e);
         }
         if (fed > 0 && maxTs != Long.MIN_VALUE) {
             skipUntilTs = maxTs;
@@ -162,30 +149,78 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
                 && pkt.timestampMs() <= skipUntilTs) {
             return;
         }
-        try {
-            if (pkt.isVideo()) {
-                if (recorder == null) {
-                    recorder = new Mp4SegmentRecorder(did, outDir, cameraName, segmentSeconds,
-                            pkt.isH265(), OPUS_CHANNELS, segmentListener);
-                    recorder.start();
-                    log.info("[{}] 开始 MP4 分段录像（{}，{}s/段，目录 {}）",
-                            did, pkt.isH265() ? "H.265" : "H.264", segmentSeconds,
-                            outDir.getAbsolutePath());
+        feed(pkt, 0);
+    }
+
+    private synchronized boolean feed(MissPacket packet, long preRollMs) {
+        if (closed) return false;
+        if (recorder != null && recorder.failed()) {
+            previousWriteMs = Math.max(previousWriteMs, recorder.lastWriteMs());
+            scheduleRetry();
+            recorder.stop();
+            recorder = null;
+        }
+        if (packet.isVideo()) {
+            if (recorder == null) {
+                if (clock.millis() < retryAt) return false;
+                try {
+                    var next = new Mp4SegmentRecorder(did, outDir, cameraName, segmentSeconds,
+                            packet.isH265(), OPUS_CHANNELS, segmentListener);
+                    next.setFirstSegmentBackdateMs(preRollMs);
+                    next.start();
+                    recorder = next;
+                    retryAt = 0;
+                } catch (IOException | RuntimeException | LinkageError failure) {
+                    log.warn("[{}] 初始化录像器失败", did, failure);
+                    scheduleRetry();
+                    return false;
                 }
-                recorder.feedVideo(pkt.payload(), pkt.timestampMs());
-                videoPackets++;
-                videoBytes += pkt.payload().length;
-            } else if (pkt.codecId() == MissCommands.CODEC_OPUS && recorder != null) {
-                recorder.feedAudio(pkt.payload(), pkt.timestampMs());
-                audioPackets++;
             }
-        } catch (IOException e) {
-            throw new RuntimeException("录像写入失败：" + e.getMessage(), e);
+            if (recorder.lastWriteMs() > 0) backoffMs = 2000;
+            recorder.feedVideo(packet.payload(), packet.timestampMs());
+            videoPackets++;
+            videoBytes += packet.payload().length;
+            return true;
+        }
+        if (packet.codecId() == MissCommands.CODEC_OPUS && recorder != null) {
+            recorder.feedAudio(packet.payload(), packet.timestampMs());
+            audioPackets++;
+            return true;
+        }
+        return false;
+    }
+
+    private void scheduleRetry() {
+        retryAt = clock.millis() + backoffMs;
+        log.warn("[{}] 录像异常，{} 秒后随视频流重试", did, backoffMs / 1000);
+        backoffMs = Math.min(60000, backoffMs * 2);
+    }
+
+    public record Health(String state, long lastWriteMs, long retryAt) {
+        public boolean healthy() {
+            return state.equals("writing") || state.equals("starting");
         }
     }
 
+    public Health health() {
+        Mp4SegmentRecorder current = recorder;
+        long lastWrite = current == null ? 0 : current.lastWriteMs();
+        long nextAttempt = retryAt;
+        String state;
+        if (nextAttempt > 0 || (current != null && current.failed())) {
+            state = "retrying";
+        } else if (clock.millis() - Math.max(startedAt, lastWrite) > 60_000) {
+            state = "stalled";
+        } else {
+            state = lastWrite == 0 ? "starting" : "writing";
+        }
+        return new Health(state, Math.max(previousWriteMs, lastWrite), nextAttempt);
+    }
+
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
         if (recorder != null) {
             recorder.stop();
         }
@@ -208,11 +243,13 @@ public final class RecordingSink implements StreamSink, AutoCloseable {
     }
 
     public long segmentCount() {
-        return recorder == null ? 0 : recorder.segmentCount();
+        Mp4SegmentRecorder current = recorder;
+        return current == null ? 0 : current.segmentCount();
     }
 
     /** 当前正在写入的分段文件名；未开始/已封段/已停止时为 null。 */
     public String currentSegmentName() {
-        return recorder == null ? null : recorder.currentSegmentName();
+        Mp4SegmentRecorder current = recorder;
+        return current == null ? null : current.currentSegmentName();
     }
 }

@@ -40,16 +40,18 @@ import java.util.Set;
 @RequestMapping("/api")
 public class EventsController {
 
-    private static final Map<String, String> TYPE_NAMES = Map.of(
-            "motion", "运动侦测",
-            "record", "自动录像",
-            "person", "AI 人形检测",
-            "vehicle", "AI 车辆检测",
-            "pet", "AI 宠物检测",
-            "other", "AI 其他目标",
-            "offline", "设备离线",
-            "reconnect", "设备重连",
-            "alarm", "设备告警");
+    private static final Map<String, String> TYPE_NAMES = Map.ofEntries(
+            Map.entry("motion", "运动侦测"),
+            Map.entry("record", "自动录像"),
+            Map.entry("person", "AI 人形检测"),
+            Map.entry("stationary", "静止人员"),
+            Map.entry("loitering", "长时间滞留"),
+            Map.entry("vehicle", "AI 车辆检测"),
+            Map.entry("pet", "AI 宠物检测"),
+            Map.entry("other", "AI 其他目标"),
+            Map.entry("offline", "设备离线"),
+            Map.entry("reconnect", "设备重连"),
+            Map.entry("alarm", "设备告警"));
 
     /**
      * 事件页批量操作上限。v1.2.15 起批量删除/标记改为「单次原子重写日志」，

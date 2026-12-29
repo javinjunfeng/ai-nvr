@@ -2,6 +2,7 @@ package com.ainvr.web.config;
 
 import com.ainvr.hub.StreamHub;
 import com.ainvr.hub.CameraConnector;
+import com.ainvr.rtsp.BoardRtspTickets;
 import com.ainvr.rtsp.RtspServer;
 import com.ainvr.store.AppSettingsStore;
 import com.ainvr.store.ClipStore;
@@ -9,8 +10,11 @@ import com.ainvr.store.EventStore;
 import com.ainvr.store.IdentityStore;
 import com.ainvr.store.RecordingStateStore;
 import com.ainvr.store.SessionStore;
+import com.ainvr.store.ShareBoardStore;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.time.Clock;
 
 /**
  * 核心单例装配。{@link StreamHub} 为进程级单例，是"同一摄像头只占一条上游"硬约束在
@@ -59,8 +63,13 @@ public class NvrConfig {
     }
 
     @Bean
+    public BoardRtspTickets boardRtspTickets(ShareBoardStore boards) {
+        return new BoardRtspTickets(boards, Clock.systemUTC());
+    }
+
+    @Bean
     public RtspServer rtspServer(NvrProperties props, StreamHub hub, CameraConnector connector,
-                                 AppSettingsStore appSettingsStore) {
+                                 AppSettingsStore appSettingsStore, BoardRtspTickets tickets) {
         // 启动端口：Web 设置（settings.json）优先，缺省回落配置文件 invr.rtsp-port
         Integer custom = appSettingsStore.rtspPort();
         int port = (custom != null && custom > 0) ? custom : props.getRtspPort();
@@ -68,6 +77,6 @@ public class NvrConfig {
         String savedToken = appSettingsStore.rtspToken();
         String token = savedToken != null ? savedToken : props.getRtspToken();
         // 监听地址：默认 127.0.0.1（安全回环，飞牛审核要求），向导开启局域网直连时为 0.0.0.0
-        return new RtspServer(port, hub, connector, token, props.getRtspBindAddress());
+        return new RtspServer(port, hub, connector, token, props.getRtspBindAddress(), tickets);
     }
 }

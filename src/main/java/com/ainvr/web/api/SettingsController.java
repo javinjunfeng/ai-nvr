@@ -8,6 +8,7 @@ import com.ainvr.model.ShareBoard;
 import com.ainvr.rtsp.RtspServer;
 import com.ainvr.store.AccessKeyStore;
 import com.ainvr.store.AppSettingsStore;
+import com.ainvr.store.PresenceSettings;
 import com.ainvr.store.ShareBoardStore;
 import com.ainvr.web.config.NvrProperties;
 import com.ainvr.web.service.AiDetectService;
@@ -191,6 +192,22 @@ public class SettingsController {
     }
 
     public record AiRequest(Boolean enabled, Double minScore) {
+    }
+
+    @GetMapping("/settings/presence")
+    public PresenceSettings presence() {
+        return settingsStore.presenceSettings();
+    }
+
+    @PutMapping("/settings/presence")
+    public PresenceSettings updatePresence(@RequestBody(required = false) Object request) {
+        try {
+            PresenceSettings settings = PresenceSettings.parse(request);
+            settingsStore.savePresence(settings);
+            return settings;
+        } catch (IllegalArgumentException invalid) {
+            throw ApiException.badRequest(invalid.getMessage());
+        }
     }
 
     /**

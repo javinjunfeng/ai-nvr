@@ -4,6 +4,7 @@ import com.ainvr.cloud.DeviceDiscovery;
 import com.ainvr.cloud.MiCloudApi;
 import com.ainvr.cloud.MiCloudUnauthorizedException;
 import com.ainvr.hub.StreamHub;
+import com.ainvr.input.ExternalInputs;
 import com.ainvr.model.CameraDevice;
 import com.ainvr.store.EventStore;
 import org.junit.jupiter.api.Test;
@@ -31,7 +32,7 @@ class DeviceCatalogOrderTest {
         EventStore events = new EventStore(dir);
         return new DeviceCatalog(Mockito.mock(SessionHolder.class),
                 Mockito.mock(StreamHub.class), events,
-                new com.ainvr.store.AppSettingsStore(dir));
+                new com.ainvr.store.AppSettingsStore(dir), new ExternalInputs(new org.springframework.mock.env.MockEnvironment()));
     }
 
     private void inject(DeviceCatalog catalog, List<CameraDevice> list) {
@@ -46,6 +47,34 @@ class DeviceCatalogOrderTest {
             f.set(catalog, list);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void externalEntriesFollowLoginAndDoNotRequireCloudRefresh(@org.junit.jupiter.api.io.TempDir Path dir) {
+        var environment = new org.springframework.mock.env.MockEnvironment()
+                .withProperty("ainvr.inputs[0].id", "garage")
+                .withProperty("ainvr.inputs[0].url", "rtsp://localhost:8554/test");
+        ExternalInputs inputs = new ExternalInputs(environment);
+        SessionHolder sessions = Mockito.mock(SessionHolder.class);
+        var settings = new com.ainvr.store.AppSettingsStore(dir);
+        var catalog = new DeviceCatalog(sessions, new StreamHub(), new EventStore(dir), settings, inputs);
+        try {
+            assertTrue(catalog.all().isEmpty());
+            assertTrue(catalog.find("ext-garage").isEmpty());
+            Mockito.when(sessions.isLoggedIn()).thenReturn(true);
+            inject(catalog, List.of(new CameraDevice("d1", "客厅", "mi", "", "", true)));
+            assertEquals(2, catalog.all().size());
+            var connector = new DefaultCameraConnector(null, sessions, catalog, settings, null, inputs);
+            CameraDevice external = connector.findDevice("ext-garage");
+            assertEquals("RTSP", external.model());
+            org.junit.jupiter.api.Assertions.assertNotNull(connector.openerFor(external));
+            org.junit.jupiter.api.Assertions.assertNull(connector.findDevice("ext-missing"));
+            Mockito.verify(sessions, Mockito.never()).require();
+            Mockito.when(sessions.isLoggedIn()).thenReturn(false);
+            assertTrue(catalog.find("ext-garage").isEmpty());
+        } finally {
+            catalog.shutdown();
         }
     }
 

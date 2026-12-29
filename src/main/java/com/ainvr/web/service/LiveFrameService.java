@@ -77,9 +77,9 @@ public class LiveFrameService {
     public byte[] frame(String did) {
         Source s = sources.computeIfAbsent(did, this::create);
         s.lastAccess = System.currentTimeMillis();
-        byte[] jpeg = s.latest.get();
-        if (jpeg != null) {
-            return jpeg;
+        Sample sample = s.latest.get();
+        if (sample != null) {
+            return sample.jpeg();
         }
         try {
             return s.first.get(FIRST_FRAME_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -104,6 +104,18 @@ public class LiveFrameService {
         }
     }
 
+    record Sample(byte[] jpeg, long capturedAtMs, Object stream) {}
+
+    Sample latestSample(String did) {
+        Source source = sources.computeIfAbsent(did, this::create);
+        source.lastAccess = System.currentTimeMillis();
+        Sample sample = source.latest.get();
+        if (sample == null && source.first.isCompletedExceptionally()) {
+            retire(did, source);
+        }
+        return sample;
+    }
+
     /** 当前是否有活跃帧源（供诊断/测试观察）。 */
     public int activeSources() {
         return sources.size();
@@ -121,8 +133,15 @@ public class LiveFrameService {
         Source s = new Source(did, new LiveFrameDecoder(FRAME_INTERVAL_MS, MAX_WIDTH));
         s.lastAccess = System.currentTimeMillis();
         StreamSink sink = new StreamSink() {
+            private Object stream = new Object();
+
             @Override
             public void onReset(int generation) {
+                stream = new Object();
+                s.latest.set(null);
+                if (s.first.isDone()) {
+                    s.first = new CompletableFuture<>();
+                }
                 try {
                     s.decoder.reset();
                 } catch (Throwable t) {
@@ -138,7 +157,7 @@ public class LiveFrameService {
                 try {
                     byte[] jpeg = s.decoder.accept(packet);
                     if (jpeg != null) {
-                        s.latest.set(jpeg);
+                        s.latest.set(new Sample(jpeg, System.currentTimeMillis(), stream));
                         if (!s.first.isDone()) {
                             s.first.complete(jpeg);
                         }
@@ -192,8 +211,8 @@ public class LiveFrameService {
     private static final class Source {
         final String did;
         final LiveFrameDecoder decoder;
-        final AtomicReference<byte[]> latest = new AtomicReference<>();
-        final CompletableFuture<byte[]> first = new CompletableFuture<>();
+        final AtomicReference<Sample> latest = new AtomicReference<>();
+        volatile CompletableFuture<byte[]> first = new CompletableFuture<>();
         final java.util.concurrent.atomic.AtomicBoolean retired = new java.util.concurrent.atomic.AtomicBoolean(false);
         volatile StreamSink sink;
         volatile long lastAccess;

@@ -6,11 +6,10 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 共享看板只读 HTTP 客户端：拉取 board 配置、拼接每路 RTSP 地址。
@@ -27,10 +26,10 @@ public class BoardClient {
     /** board 未下发 RTSP 端口时的历史默认值。 */
     public static final int FALLBACK_RTSP_PORT = 9554;
 
-    private static final Logger log = LoggerFactory.getLogger(BoardClient.class);
-
     private final OkHttpClient http;
     private final WallConfig config;
+    private BoardDto latest;
+    private long fetchedAt;
 
     public BoardClient(OkHttpClient http, WallConfig config) {
         this.http = http;
@@ -38,7 +37,7 @@ public class BoardClient {
     }
 
     /** 拉取看板配置；410 抛 {@link BoardGoneException}，其他非 2xx/网络错误抛 IOException。 */
-    public BoardDto fetchBoard() throws BoardGoneException, IOException {
+    public synchronized BoardDto fetchBoard() throws BoardGoneException, IOException {
         Request req = new Request.Builder()
                 .url(config.boardUrl())
                 .header("Accept", "application/json")
@@ -46,6 +45,7 @@ public class BoardClient {
                 .build();
         try (Response resp = http.newCall(req).execute()) {
             if (resp.code() == 410) {
+                latest = null;
                 throw new BoardGoneException("共享看板不可用、已过期或已停用");
             }
             ResponseBody body = resp.body();
@@ -56,12 +56,23 @@ public class BoardClient {
             if (dto == null || dto.layout == null || dto.slots == null) {
                 throw new IOException("看板响应缺少 layout/slots 字段");
             }
+            fetchedAt = System.nanoTime();
+            latest = dto;
             return dto;
         }
     }
 
+    public synchronized String connectionUrl(String did) throws BoardGoneException, IOException {
+        if (latest == null || System.nanoTime() - fetchedAt >= TimeUnit.SECONDS.toNanos(3)) {
+            fetchBoard();
+        }
+        return rtspUrlFor(latest, did);
+    }
+
     /** 根据 board 坐标与 did 拼 RTSP 拉流地址。 */
     public String rtspUrlFor(BoardDto board, String did) {
+        BoardDto.Slot slot = board.slots.stream().filter(candidate -> did.equals(candidate.did))
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("摄像头不在当前看板"));
         String host = config.baseUrl;
         try {
             host = URI.create(config.baseUrl).getHost();
@@ -83,8 +94,7 @@ public class BoardClient {
         if (host != null && host.contains(":") && !host.startsWith("[")) {
             host = "[" + host + "]";
         }
-        String url = "rtsp://" + host + ":" + port + "/" + did;
-        log.debug("RTSP 地址 did={} -> {}", did, url);
-        return url;
+        String url = "rtsp://" + host + ":" + port + "/" + did.replace("#", "%23");
+        return slot.rtspTicket == null ? url : url + "?ticket=" + slot.rtspTicket;
     }
 }

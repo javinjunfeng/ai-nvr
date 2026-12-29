@@ -62,6 +62,20 @@ class EventsWebTest {
     }
 
     @Test
+    void presenceFiltersExposeNamesAndSeparateCounts() throws Exception {
+        store.add("d1", "客厅", "stationary", "info", "静止", 0.8, JPEG, List.of());
+        store.add("d1", "客厅", "loitering", "warning", "滞留", 0.9, JPEG, List.of());
+        store.add("d1", "客厅", "person", "info", "人形", 0.8, JPEG, List.of());
+        mvc.perform(get("/api/events").param("types", "stationary,loitering"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(2))
+                .andExpect(jsonPath("$.list[0].typeName").value("长时间滞留"))
+                .andExpect(jsonPath("$.list[1].typeName").value("静止人员"))
+                .andExpect(jsonPath("$.facets.byType.stationary").value(1))
+                .andExpect(jsonPath("$.facets.byType.loitering").value(1));
+    }
+
+    @Test
     void statsReflectsHandledState() throws Exception {
         store.add("d1", "客厅", "motion", "info", "a", 0.2, null, List.of());
         store.add("d1", "客厅", "motion", "info", "b", 0.3, null, List.of());

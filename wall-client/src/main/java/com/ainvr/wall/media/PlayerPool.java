@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -22,7 +23,7 @@ public final class PlayerPool {
     /**
      * 获取或创建一路播放器并启动。播放器保留摄像头原始分辨率，尺寸与槽位解耦；已存在时直接复用。
      */
-    public RtspPlayer acquire(String did, String rtspUrl, RtspPlayer.Listener listener) {
+    public RtspPlayer acquire(String did, Callable<String> rtspUrl, RtspPlayer.Listener listener) {
         RtspPlayer existing = players.get(did);
         if (existing != null) {
             existing.goOnline();

@@ -19,15 +19,15 @@ import java.util.Map;
  *
  * <p>版本号以 fnOS 解包后落在 {@code app.jar} 同级的 {@code manifest} 文件为准（由打包脚本写入，
  * 如 {@code version=1.2.8}）。fnOS 不会把该文件打进 jar，因此运行时直接读取同级文件最准确；
- * 非 fnOS 环境（本地 {@code java -jar} 调试）读不到时回落到内置常量。</p>
+ * 非 fnOS 环境（本地 {@code java -jar} 调试）读不到时使用 Maven 构建版本。</p>
  *
  * <p>该端点不含任何敏感信息，但仍在 {@code /api/**} 门禁内，避免被外部未授权探测到部署形态。</p>
  */
 @RestController
 public class AboutController {
 
-    /** 非 fnOS 环境（本地调试）读不到 manifest 时的回落版本。需随每次发版同步手工维护。 */
-    private static final String FALLBACK_VERSION = "2.5.7";
+    private static final String FALLBACK_VERSION = java.util.ResourceBundle.getBundle("application-build")
+            .getString("ainvr.version");
 
     private static final String APP_ID = "ainvr";
 

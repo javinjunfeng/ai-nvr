@@ -15,7 +15,7 @@
 
 ### 取流与录像（上游底座）
 
-- **私有协议直连**：仅走小米统一的 miss/mess + CS2 协议（适用于 2020 年后机型），不需要摄像头开启 RTSP/ONVIF，也不依赖云录像；不做 legacy / TUTK 老协议。
+- **私有协议直连** 小米摄像头走 miss/mess + CS2 协议，无需刷机或开启 RTSP。已登录的部署还可按配置添加 RTSP、ONVIF 摄像头。
 - **单通道复用（核心）**：`StreamHub` 以引用计数方式做扇出，网页预览、RTSP 拉流、分段录像任意组合，对摄像头始终只建立 **1 条 CS2 连接**；内置 GOP 缓存（拉流秒开）、有界队列背压与断流自动重连。
 - **米家账号登录**：Web 端完成登录，支持图形验证码、短信 / 邮箱二次验证（2FA）；会话凭据 AES-GCM 加密本地存储，重启免密恢复。
 - **实时预览**：HLS over **fMP4（CMAF）**，视频 HEVC/H.264 原样、音频转 AAC，浏览器原生播放（无需插件），约 2–4 秒延迟；多宫格（2×2 / 3×3）+ 15/30 秒自动轮巡。
@@ -92,7 +92,7 @@
 
 ## 工作原理
 
-整体上行只走小米私有协议，下行在 `StreamHub` 处做单通道扇出：
+米家和外部视频源通过 `StreamHub` 复用同一逻辑设备的上游连接。
 
 ```mermaid
 flowchart LR
@@ -110,6 +110,7 @@ flowchart LR
 
     MI -- "取流凭据 / 协商" --> CAM
     CAM -- "始终 1 条 CS2 连接" --> P2P
+    EXT["外部 RTSP 或 ONVIF Media 1"] --> RTSPIN["RTSP/TCP 视频输入"] --> HUB
     P2P --> HUB
     HUB --> HLS --> BROWSER
     HUB --> REC --> DISK
@@ -117,7 +118,7 @@ flowchart LR
     HUB --> MOT
 ```
 
-无论网页预览、RTSP、录像同时开多少路，`StreamHub` 对同一摄像头只维持一条上游连接；最后一个消费者退出后自动释放并在需要时重连。
+最后一个消费者退出后自动释放上游。录像器写入失败时保留订阅，等待后续视频帧重建录像器，重试间隔从 2 秒逐步增加至最多 60 秒。手动停止录像会取消重试。超过 60 秒没有检测到写入进度，设备卡显示录像停滞，自检页可查看最近写入时间。
 
 ---
 
@@ -131,7 +132,8 @@ flowchart LR
 
 #### 环境要求
 
-- JDK 17 或以上（JDK 21 亦可）
+- JDK 17 或以上。Apple Silicon 需用 ARM64 JDK，可用 `mvn -version` 核对 `arch` 为 `aarch64`。使用 x86_64 JDK 会导致 FFmpeg 原生库加载失败。
+- 前端静态检查需要 Node.js 和 `tsc`，缺失时相关测试会跳过。
 - Maven（仓库内置 `maven-settings.xml`，走阿里云镜像，不污染全局配置）
 
 #### 构建
@@ -141,21 +143,22 @@ git clone https://github.com/zsunny6658/ai-nvr.git
 # Gitee 镜像：git clone https://gitee.com/sunnymore/ai-nvr.git
 cd ai-nvr
 
-# 通用 fat jar（Windows + Linux 双平台 native）
+# 通用 fat jar（Windows / Linux x86_64、macOS ARM64）
 mvn -s maven-settings.xml package
-# 产物：target/ainvr-fnos.jar
+# 产物 target/ainvr.jar
 
 # 飞牛 fnOS 精简包（仅 Linux x86_64 native，体积更小）
 mvn -s maven-settings.xml -Pfnos package
+# 产物 target/ainvr-fnos.jar
 ```
 
 #### 启动 Web 服务
 
 ```bash
-java -jar target/ainvr-fnos.jar
+java -jar target/ainvr.jar
 ```
 
-浏览器打开 `http://<主机IP>:9080`：
+本机浏览器打开 `http://127.0.0.1:9080`。源码启动时 Web 和 RTSP 默认仅监听本机回环地址。飞牛安装包默认使用 9099 和 UDS 网关，局域网直连需通过向导开启。
 
 1. 首次进入在页面登录米家账号（图形验证码 / 短信验证码按提示完成）；
 2. 登录成功后设置访问密码并进入系统；
@@ -163,16 +166,54 @@ java -jar target/ainvr-fnos.jar
 4. 在「回放」页通过时间轴回看历史录像；
 5. 在「设置 → 侦测与事件」开启画面变动侦测（默认关闭），按需在「AI 检测」启用本地 AI 并下载模型。
 
+### 静止人员与长时间滞留
+
+在「设置 → AI 检测」启用本地 AI 并下载目标检测模型，再进入「静止人员与长时间滞留」勾选规则和摄像头并保存。两项规则默认关闭。可先选择门口等一台固定镜头试用，确认负载和误报情况后再增加摄像头。选择「全部摄像头」会覆盖以后新增的在线设备。
+
+| 规则 | 默认时长 | 提醒条件 |
+| --- | --- | --- |
+| 静止人员 `stationary` | 30 秒 | 同一轨迹的人形框相对起点位置和大小基本稳定。明显移动后重新计时。 |
+| 长时间滞留 `loitering` | 120 秒 | 同一轨迹持续出现在检测范围内，允许走动。每次连续停留提醒一次。 |
+
+两项规则共用一次人形推理，默认每 5 秒采样，支持 2～15 秒。时长范围为 10～86400 秒，启用的规则至少要覆盖两个采样间隔。计时从首次检出开始，至少确认 3 帧，达到时长后在下一次有效采样时提醒。两条规则都启用时，同一人先静止、后达到滞留时长可分别产生两条事件。
+
+- 无需开启运动侦测或人脸识别。沿用「侦测与事件」中的侦测时段、排除区和事件保留设置。人形框中心落入排除区时跳过。启用后需要持续取流和解码，增加采样间隔可以减少 AI 推理次数。
+- 以单路人形框的位置和重叠程度关联目标，允许一次短暂漏检，间隔超过采样周期的 2.5 倍会重新计时。重连、休眠、离线、云台静默或过期画面会中断计时。多人交叉、遮挡、快速移动和海报人像都可能导致误判。静止仅表示画面中的人形位置稳定，不能据此判断跌倒或健康状态。
+- 在「事件告警」按类型筛选，查看持续时间、置信度和快照。需要推送时到「通知推送」选中对应事件类型。检测本身不会启动录像，需要回看片段时请提前启用录像并配置事件成片。
+
+### 接入外部 RTSP 和 ONVIF 摄像头
+
+已登录米家的部署可在启动目录的 `application.yml` 配置外接视频源。摄像头凭据使用环境变量注入，避免将密码写进 URL、仓库或日志。修改后重启应用。
+
+```yaml
+ainvr:
+  inputs:
+    - id: garage
+      name: 车库
+      url: rtsp://192.168.1.20:554/stream1
+      username: ${GARAGE_USER}
+      password: ${GARAGE_PASSWORD}
+    - id: garden
+      name: 花园
+      url: https://192.168.1.21/onvif/media_service
+      username: ${GARDEN_USER}
+      password: ${GARDEN_PASSWORD}
+      profile: main
+```
+
+- `id` 使用 1–48 个英文字母、数字、短横线或下划线，设备编号为 `ext-<id>`。保留原 ID 可保持历史录像归属。匿名源可省略用户名和密码。
+- ONVIF 需要手动填写 Media 1 服务地址。`profile` 填设备的 Profile Token，省略时选取第一个。仅接受同主机返回的 RTSP 地址。认证使用 WS-Security UsernameToken Digest，设备与服务器时钟需要同步，暂不支持 HTTP Digest。请使用可信网络或 VPN。
+- 支持 RTSP over TCP 的 H.264 / H.265 视频预览、录像、快照和侦测。暂不包含自动发现、音频、云台、休眠或对讲。设备出现在列表中表示已配置，实际可用性以预览和自检为准。
+
 ### 用 RTSP 拉流
 
 Web 服务启动后，内嵌 RTSP 服务同时就绪（默认 `9554`），第三方播放器直接打开：
 
 ```
-rtsp://<主机IP>:9554/<摄像头DID>
-例如：rtsp://192.168.1.10:9554/1190193414
+rtsp://127.0.0.1:9554/<摄像头DID>
 ```
 
-若设置了 RTSP 访问令牌，地址需带 `?t=<token>`。
+若设置了 RTSP 访问令牌，地址需带 `?t=<token>`。局域网部署可将 `server.address` 和 `ainvr.rtsp-bind-address` 设成主机的局域网 IP。RTSP 默认允许无令牌直连，开放监听前请配置强令牌并限制网络来源。共享看板的短期票据仅管理看板授权，无法限制已开放的匿名直连。
 
 ### 用 API 密钥截取实时画面（开放接口）
 
@@ -180,7 +221,7 @@ rtsp://<主机IP>:9554/<摄像头DID>
 
 ```bash
 curl -H "X-API-Key: ainvr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" \
-  "http://<主机IP>:9080/api/snapshot/<摄像头DID>" \
+  "http://127.0.0.1:9080/api/snapshot/<摄像头DID>" \
   --output snapshot.jpg
 ```
 
@@ -198,7 +239,7 @@ curl -H "X-API-Key: ainvr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" \
 3. 看板同时提供独立的 **Webhook 密钥**，外部事件系统在摄像头有事件时调用：
 
 ```bash
-curl -X POST "http://<主机IP>:9080/share-event" \
+curl -X POST "http://127.0.0.1:9080/share-event" \
   -H "X-Share-Secret: <webhookSecret>" \
   -H "Content-Type: application/json" \
   -d '{"did":"1190193414","eventType":"motion"}'
@@ -217,7 +258,7 @@ curl -X POST "http://<主机IP>:9080/share-event" \
 | RTSP 令牌 | 空（不鉴权） | 非空时 RTSP 地址须带 `?t=<token>` |
 | 录像目录 | `recordings` | fMP4 分段存放目录 |
 | 分段时长 | `120`（秒） | 每个 fMP4 片段时长，按 IDR 对齐 |
-| HLS 分片 | `2` 秒 / 窗口 `6` | 网页预览延迟与缓存 |
+| HLS 分片 | `1` 秒 / 窗口 `3` | 网页预览延迟与缓存 |
 | 音频转码 | `true` | HLS 把 Opus 转 AAC，失败自动降级静音 |
 | 会话密钥派生 | `false`（opt-in） | 开启后米家会话由访问密码派生加密 |
 | 事件持续 | `60`（秒） | 共享看板事件画面时长，到期复原 |
@@ -228,7 +269,7 @@ curl -X POST "http://<主机IP>:9080/share-event" \
 示例：
 
 ```bash
-java -jar target/ainvr-fnos.jar --server.port=8080 --ainvr.rtsp-port=8554
+java -jar target/ainvr.jar --server.port=8080 --ainvr.rtsp-port=8554
 ```
 
 ### 数据与存储

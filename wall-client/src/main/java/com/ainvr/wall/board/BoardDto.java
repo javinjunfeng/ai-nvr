@@ -1,11 +1,14 @@
 package com.ainvr.wall.board;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.util.List;
 
 /**
  * {@code GET /share/{token}/board} 响应的客户端模型，字段与服务端 SharePageController 下发一致。
  * 未知字段（hlsUrl 等 Web 专用项）容忍忽略。
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class BoardDto {
 
     /** 看板名称。 */
@@ -27,11 +30,13 @@ public class BoardDto {
     /** RTSP 下行坐标；旧版服务端可能不下发，此时为 null。 */
     public RtspInfo rtsp;
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class RtspInfo {
         public String host;
         public int port;
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Slot {
         /** 槽位标识：grid6 为 BIG/S1..S5，其余为 "1".."9"。 */
         public String slot;
@@ -45,5 +50,6 @@ public class BoardDto {
         public boolean online;
         /** Web 端 HLS 地址，原生客户端不使用。 */
         public String hlsUrl;
+        public String rtspTicket;
     }
 }

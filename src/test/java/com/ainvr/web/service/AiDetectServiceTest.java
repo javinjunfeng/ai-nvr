@@ -11,9 +11,13 @@ import java.awt.Graphics2D;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -33,6 +37,68 @@ class AiDetectServiceTest {
 
     private static final Path REPO_MODEL =
             Path.of("models", "ssd_mobilenet_v1_10.onnx");
+
+    @Test
+    void mergesReplacePendingWorkAndStaleResultsAreIgnoredUnderLoad() throws Exception {
+        EventStore events = new EventStore(tmp);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        List<Integer> frames = new ArrayList<>();
+        AiDetectService service = new AiDetectService(new AppSettingsStore(tmp), events) {
+            @Override
+            public List<Map<String, Object>> detect(byte[] jpeg) throws IOException {
+                int frame = jpeg[0];
+                frames.add(frame);
+                if (frame == 1) {
+                    started.countDown();
+                    try {
+                        if (!resume.await(10, TimeUnit.SECONDS)) {
+                            throw new IOException("等待合并超时");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(interrupted);
+                    }
+                }
+                return List.of(Map.of("type", frame == 1 ? "person" : "pet"));
+            }
+        };
+        service.register();
+        try {
+            events.addOrMergeMotion("cam", "门口", "运动", 1, new byte[]{1}, 60_000);
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            for (int frame = 2; frame <= 30; frame++) {
+                events.addOrMergeMotion("cam", "门口", "运动", 1, new byte[]{(byte) frame}, 60_000);
+            }
+            assertEquals(1, service.status().get("pending"));
+            for (int index = 0; index < 16; index++) {
+                events.add("other", "客厅", "motion", "info", "运动", 1, new byte[]{99}, List.of());
+            }
+            assertEquals(16, service.status().get("pending"));
+            events.addOrMergeMotion("cam", "门口", "运动", 1, new byte[]{31}, 60_000);
+            events.delete(2);
+            events.refine(3, "vehicle", List.of());
+        } finally {
+            resume.countDown();
+            service.shutdown();
+        }
+        assertEquals(15, frames.size());
+        assertEquals(List.of(1, 31), frames.subList(0, 2));
+        assertEquals("pet", events.find(1).orElseThrow().type());
+        assertEquals("vehicle", events.find(3).orElseThrow().type());
+        assertEquals("motion", events.find(17).orElseThrow().type());
+    }
+
+    @Test
+    void refinementChecksSnapshotVersionAndPreservesHandledFlag() {
+        EventStore events = new EventStore(tmp);
+        var initial = events.addOrMergeMotion("cam", "门口", "运动", 1, new byte[]{1}, 60_000);
+        var merged = events.addOrMergeMotion("cam", "门口", "运动", 1, new byte[]{2}, 60_000);
+        assertTrue(events.refineIfCurrent(initial.id(), initial.repeat(), "person", List.of()).isEmpty());
+        events.markHandled(merged.id(), true);
+        assertTrue(events.refineIfCurrent(merged.id(), merged.repeat(), "pet", List.of()).orElseThrow().handled());
+        assertEquals("pet", new EventStore(tmp).find(merged.id()).orElseThrow().type());
+    }
 
     /** 把模型放到临时数据目录并让 DataDir 指向它（测试结束自动清理）。 */
     private void prepareModelInDataDir() throws Exception {

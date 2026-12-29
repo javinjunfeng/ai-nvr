@@ -8,7 +8,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "ainvr")
 public class NvrProperties {
 
-    private int rtspPort = 8554;
+    private int rtspPort = 9554;
     /**
      * RTSP 下行监听地址。默认 127.0.0.1（仅本机回环），避免部署到具备公网 IPv6 的设备时
      * Netty bind(port) 默认监听全地址（含 IPv6 ::）造成服务暴露。需要局域网 VLC 直连时，

@@ -159,7 +159,7 @@ public class MotionRecordingService {
 
         // 1) 到期停录 / 感知用户手动停止
         for (String did : new ArrayList<>(owned)) {
-            if (!recordings.isRecording(did)) {
+            if (!recordings.isRecording(did) && recordings.health(did) == null) {
                 // 会话被外部（用户点"停止录像"、切目录重连失败等）结束：尊重用户，抑制一段时间
                 owned.remove(did);
                 manualStopUntil.put(did, now + cfg.cooldownMs());

@@ -32,8 +32,7 @@ import java.util.function.Consumer;
  *
  * <p>刻意不引入数据库：本系统其它状态均为数据目录（默认 {@code .ainvr/}）下的轻量文件，事件量级（默认上限
  * 2000 条）用 JSONL 重放完全够用，也不会让 fpk 变大或拖慢启动。每次写操作追加一行
- * {@code {"op": ...}}，启动按顺序重放恢复 {@code add / handled / delete} 三种意图；行数超过
- * 上限两倍时压缩重写一次（临时文件 + 原子 rename），避免日志无限膨胀。</p>
+ * {@code {"op": ...}}，启动按顺序重放。按冗余行数触发压缩重写（临时文件 + 原子 rename）。</p>
  *
  * <p>快照与事件分离存放，删除事件时同步清理；快照路径在库内只存相对名，读取前做
  * {@code normalize().startsWith(root)} 校验，防止手工篡改文件造成目录穿越。</p>
@@ -45,6 +44,7 @@ public class EventStore {
     private static final String EVENTS_DIR = "events";
     private static final String LOG_FILE = "events.jsonl";
     private static final String SNAPSHOT_DIR = "snapshots";
+    private static final int MIN_REDUNDANT_LINES = 1000;
     /**
      * 有效快照的最小体积：640x360 纯色灰屏 JPEG 约 1.6KB，真实画面约 37KB。
      * 首页卡片只展示有画面的事件，历史上 v1.2.12 之前产生的灰屏误报快照在此被剔除。
@@ -411,6 +411,15 @@ public class EventStore {
         return Optional.of(updated);
     }
 
+    public synchronized Optional<AlarmEvent> refineIfCurrent(long id, int expectedRepeat, String type,
+                                                             List<Map<String, Object>> detections) {
+        AlarmEvent current = events.get(id);
+        if (current == null || current.repeat() != expectedRepeat) {
+            return Optional.empty();
+        }
+        return refine(id, type, detections);
+    }
+
     /**
      * v1.2.15 批量删除：内存索引一次更新 + 日志单次原子重写。
      *
@@ -555,48 +564,36 @@ public class EventStore {
     }
 
     /**
-     * 按保留天数与条数上限清理最老的事件。由巡检循环周期调用，无需额外定时线程。
+     * 按保留天数与条数上限清理最老的事件。
      *
      * @return 实际删除条数
      */
     public synchronized int purge(int maxEvents, int retentionDays) {
-        long cutoff = retentionDays > 0
-                ? System.currentTimeMillis() - retentionDays * 86_400_000L
-                : Long.MIN_VALUE;
-        java.util.Set<Long> doomed = new java.util.LinkedHashSet<>();
-        for (AlarmEvent e : events.values()) {
-            if (e.createdAt() < cutoff) {
-                doomed.add(e.id());
+        List<AlarmEvent> removed = new ArrayList<>();
+        if (retentionDays > 0) {
+            long cutoff = System.currentTimeMillis() - retentionDays * 86_400_000L;
+            var candidates = events.values().iterator();
+            while (candidates.hasNext()) {
+                AlarmEvent event = candidates.next();
+                if (event.createdAt() < cutoff) {
+                    removed.add(event);
+                    candidates.remove();
+                }
             }
         }
         // maxEvents=0 表示不限制条数；正数保留至少 100 条保护
         int keepLimit = maxEvents <= 0 ? 0 : Math.max(100, maxEvents);
-        if (keepLimit > 0 && events.size() - doomed.size() > keepLimit) {
-            List<Long> byAge = new ArrayList<>(events.keySet());
-            for (Long id : byAge) {
-                if (events.size() - doomed.size() <= keepLimit) {
-                    break;
-                }
-                if (!doomed.contains(id)) {
-                    AlarmEvent e = events.get(id);
-                    if (e != null && e.createdAt() >= cutoff) {
-                        doomed.add(id);
-                    }
-                }
-            }
-        }
-        List<AlarmEvent> removed = new ArrayList<>();
-        for (Long id : doomed) {
-            AlarmEvent e = events.remove(id);
-            if (e != null) {
-                removed.add(e);
+        if (keepLimit > 0 && events.size() > keepLimit) {
+            var oldest = events.values().iterator();
+            while (events.size() > keepLimit) {
+                removed.add(oldest.next());
+                oldest.remove();
             }
         }
         // v1.2.15：改为单次重写，顺带完成日志压缩，避免逐条追加让 JSONL 持续膨胀
         if (!removed.isEmpty()) {
             commitRemoval(removed);
-        } else if (lineCount > (long) (keepLimit > 0 ? keepLimit : 1000) * 2) {
-            // 没有删除但历史「标记已处理」行已堆积时，仍按原策略压缩一次
+        } else if (lineCount - events.size() >= Math.max(MIN_REDUNDANT_LINES, events.size())) {
             rewriteLog();
         }
         return removed.size();

@@ -1,6 +1,7 @@
 package com.ainvr.web.service;
 
 import com.ainvr.hub.StreamHub;
+import com.ainvr.input.ExternalInputs;
 import com.ainvr.model.CameraDevice;
 import com.ainvr.store.HostResolver;
 import jakarta.annotation.PreDestroy;
@@ -60,6 +61,7 @@ public class DeviceProbe {
     private void safeProbe() {
         try {
             for (CameraDevice d : catalog.all()) {
+                if (ExternalInputs.isExternal(d.did())) continue;
                 String ip = hostResolver.resolve(d);
                 if (ip == null) {
                     continue;

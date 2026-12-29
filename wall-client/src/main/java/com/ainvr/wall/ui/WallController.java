@@ -2,6 +2,7 @@ package com.ainvr.wall.ui;
 
 import com.ainvr.wall.board.BoardClient;
 import com.ainvr.wall.board.BoardDto;
+import com.ainvr.wall.board.BoardGoneException;
 import com.ainvr.wall.board.BoardSyncer;
 import com.ainvr.wall.board.ShareLayout;
 import com.ainvr.wall.config.WallConfig;
@@ -23,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -102,7 +104,7 @@ public final class WallController {
 
     public void start() {
         views.bootTitle.setText("正在加载共享看板…");
-        views.bootSub.setText(config.baseUrl + "/share/" + config.token);
+        views.bootSub.setText(config.baseUrl);
         showLayer(true);
         syncer.start();
         scheduler.scheduleAtFixedRate(this::watchdogTick,
@@ -179,7 +181,7 @@ public final class WallController {
                     slot.colSpan, slot.rowSpan);
             views.boardGrid.getChildren().add(cell);
             cells.put(slot.slot, cell);
-            bindSlot(board, slot, cell);
+            bindSlot(slot, cell);
         }
         // 全量渲染后回收不在新板中的旧播放器
         pool.retainOnly(activeDids(board));
@@ -205,7 +207,7 @@ public final class WallController {
                     pool.markOffline(slot.did);
                     cell.showOffline(slot.did);
                 } else if (slot.online && wasOffline) {
-                    bindSlot(board, slot, cell);
+                    bindSlot(slot, cell);
                 }
             } else {
                 // did 变化：事件进行中跳过，end 后下个周期再处理（对齐 share.js）
@@ -213,13 +215,24 @@ public final class WallController {
                     log.info("事件进行中，跳过槽位 {} 的 did 替换", slot.slot);
                     continue;
                 }
-                bindSlot(board, slot, cell);
+                bindSlot(slot, cell);
             }
         }
         pool.retainOnly(activeDids(board));
     }
 
-    private void bindSlot(BoardDto board, BoardDto.Slot slot, CellPane cell) {
+    private Callable<String> sourceFor(String did) {
+        return () -> {
+            try {
+                return boardClient.connectionUrl(did);
+            } catch (BoardGoneException expired) {
+                Platform.runLater(() -> fatal(expired.getMessage()));
+                throw expired;
+            }
+        };
+    }
+
+    private void bindSlot(BoardDto.Slot slot, CellPane cell) {
         if (slot.did == null) {
             cell.showEmpty();
             return;
@@ -228,8 +241,7 @@ public final class WallController {
             cell.showOffline(slot.did);
             return;
         }
-        String url = boardClient.rtspUrlFor(board, slot.did);
-        RtspPlayer player = pool.acquire(slot.did, url, cell.playerListener());
+        RtspPlayer player = pool.acquire(slot.did, sourceFor(slot.did), cell.playerListener());
         cell.bindPlayer(slot.did, player);
     }
 
@@ -372,8 +384,7 @@ public final class WallController {
         cell.prefWidthProperty().bind(views.fullscreenLayer.widthProperty());
         cell.prefHeightProperty().bind(views.fullscreenLayer.heightProperty());
 
-        String url = boardClient.rtspUrlFor(board, did);
-        RtspPlayer player = new RtspPlayer(did, url, cell.playerListener());
+        RtspPlayer player = new RtspPlayer(did, sourceFor(did), cell.playerListener());
         cell.bindPlayer(did, player);
         player.start();
 

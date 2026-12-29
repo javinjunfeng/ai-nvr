@@ -4,6 +4,7 @@ import com.ainvr.cloud.DeviceDiscovery;
 import com.ainvr.cloud.MiCloudApi;
 import com.ainvr.cloud.MiCloudUnauthorizedException;
 import com.ainvr.hub.StreamHub;
+import com.ainvr.input.ExternalInputs;
 import com.ainvr.miss.DualLens;
 import com.ainvr.model.CameraDevice;
 import com.ainvr.store.AppSettingsStore;
@@ -49,11 +50,13 @@ public class DeviceCatalog {
     private final StreamHub streamHub;
     private final EventStore events;
     private final AppSettingsStore settings;
+    private final List<CameraDevice> externalDevices;
     private volatile List<CameraDevice> devices = List.of();
     private final ScheduledExecutorService scheduler;
 
     public DeviceCatalog(SessionHolder sessionHolder, StreamHub streamHub, EventStore events,
-                         AppSettingsStore settings) {
+                         AppSettingsStore settings, ExternalInputs inputs) {
+        this.externalDevices = inputs.devices();
         this.sessionHolder = sessionHolder;
         this.streamHub = streamHub;
         this.events = events;
@@ -104,7 +107,7 @@ public class DeviceCatalog {
         // 云端每次返回顺序不稳定 → 前端卡片顺序来回跳
         devices = sortedSnapshot(expandDualLens(fresh));
         notifyTransitions(previous, fresh);
-        return devices;
+        return all();
     }
 
     /** 设备展示顺序：手动排序（deviceOrder）优先，其次中文名 Collator + did，确定且稳定。 */
@@ -187,6 +190,10 @@ public class DeviceCatalog {
      */
     public List<CameraDevice> all() {
         List<CameraDevice> snapshot = devices;
+        if (!externalDevices.isEmpty() && sessionHolder.isLoggedIn()) {
+            snapshot = new ArrayList<>(snapshot);
+            snapshot.addAll(externalDevices);
+        }
         if (snapshot.size() < 2) {
             return snapshot;
         }
@@ -194,11 +201,16 @@ public class DeviceCatalog {
     }
 
     public Optional<CameraDevice> find(String did) {
+        if (ExternalInputs.isExternal(did)) {
+            if (!sessionHolder.isLoggedIn()) return Optional.empty();
+            return externalDevices.stream().filter(device -> device.did().equals(did)).findFirst();
+        }
         return devices.stream().filter(c -> c.did().equals(did)).findFirst();
     }
 
     /** 找到则返回，否则刷新一次再找（处理刚登录尚未拉列表的情况）。 */
     public CameraDevice findOrRefresh(String did) {
+        if (ExternalInputs.isExternal(did)) return find(did).orElse(null);
         return find(did).orElseGet(() ->
                 refresh().stream().filter(c -> c.did().equals(did)).findFirst().orElse(null));
     }

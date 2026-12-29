@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
 
@@ -164,6 +165,29 @@ class EventStoreTest {
         assertEquals(0, s.purge(0, 0), "最大条数与保留天数均为 0 时不自动清理");
         assertEquals(105, s.size());
         assertEquals(0, s.purge(0, 0), "再次清理仍应保留全部事件");
+    }
+
+    @Test
+    void unlimitedRetentionOnlyCompactsRedundantLines() throws Exception {
+        EventStore events = store();
+        for (int index = 0; index < 2001; index++) {
+            events.add("d1", "客厅", "motion", "info", "e" + index, 0.2, null, List.of());
+        }
+        Path file = dir.resolve("events/events.jsonl");
+        FileTime marker = FileTime.fromMillis(1_600_000_000_000L);
+        Files.setLastModifiedTime(file, marker);
+        assertEquals(0, events.purge(0, 0));
+        assertEquals(marker, Files.getLastModifiedTime(file));
+
+        String update = "{\"op\":\"handled\",\"id\":1,\"handled\":true,\"at\":42}\n";
+        Files.writeString(file, update.repeat(2001), java.nio.file.StandardOpenOption.APPEND);
+        EventStore reopened = store();
+        assertEquals(0, reopened.purge(0, 0));
+        assertEquals(2001, Files.readAllLines(file).size());
+        assertTrue(store().find(1).orElseThrow().handled());
+        Files.setLastModifiedTime(file, marker);
+        assertEquals(0, reopened.purge(0, 0));
+        assertEquals(marker, Files.getLastModifiedTime(file));
     }
 
     /** v1.2.15：批量删除 / 条件清空 / 全量清空后，重写日志重放结果必须与内存一致。 */

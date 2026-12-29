@@ -78,7 +78,7 @@ public final class BoardSyncer {
             stop();
             return;
         } catch (Exception e) {
-            log.warn("看板轮询失败，保留现状：{}", e.toString());
+            log.warn("看板轮询失败，保留现状：{}", e.getClass().getSimpleName());
             listener.onError(e);
         }
         scheduleNext();

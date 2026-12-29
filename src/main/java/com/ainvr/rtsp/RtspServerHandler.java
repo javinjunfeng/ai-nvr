@@ -2,9 +2,9 @@ package com.ainvr.rtsp;
 
 import com.ainvr.hub.CameraConnector;
 import com.ainvr.hub.StreamHub;
+import com.ainvr.input.ExternalInputs;
 import com.ainvr.model.CameraDevice;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import org.slf4j.Logger;
@@ -14,6 +14,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 单条 RTSP 客户端连接的信令状态机（每连接一个实例，非线程共享）。
@@ -25,12 +27,11 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
 
     private final StreamHub hub;
     private final CameraConnector connector;
-    /**
-     * 非空时，所有取流请求须带 {@code ?t=<token>} 且值与 supplier 当前值匹配才放行；
-     * null 或 supplier 返回空串表示不鉴权。v1.2.22 改为 supplier：令牌可在设置页运行时更换，
-     * 无需重建 pipeline。
-     */
     private final java.util.function.Supplier<String> tokenSupplier;
+    private final BoardRtspTickets tickets;
+    private BoardRtspTickets.Ticket boardTicket;
+    private String authenticatedToken;
+    private ScheduledFuture<?> boardCheck;
 
     private String did;
     private RtspStreamSink sink;
@@ -38,6 +39,7 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
     private boolean videoSetup;
     private boolean audioSetup;
     private boolean subscribed;
+    private boolean playing;
 
     public RtspServerHandler(StreamHub hub, CameraConnector connector) {
         this(hub, connector, (String) null);
@@ -50,9 +52,15 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
 
     public RtspServerHandler(StreamHub hub, CameraConnector connector,
                              java.util.function.Supplier<String> tokenSupplier) {
+        this(hub, connector, tokenSupplier, null);
+    }
+
+    RtspServerHandler(StreamHub hub, CameraConnector connector,
+                      java.util.function.Supplier<String> tokenSupplier, BoardRtspTickets tickets) {
         this.hub = hub;
         this.connector = connector;
         this.tokenSupplier = tokenSupplier;
+        this.tickets = tickets;
     }
 
     /** 当前生效的 RTSP 访问令牌；空串=不鉴权。 */
@@ -101,22 +109,39 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
         }
     }
 
-    /** 令牌鉴权：未配置则不限制；已配置则要求 URI 上的 {@code ?t=<token>} 与当前令牌恒定时间匹配。 */
     private boolean tokenAllowed(RtspRequest req) {
-        String rtspToken = currentToken();
-        if (rtspToken.isEmpty()) {
+        String pathDid = firstPathSegment(req.uri());
+        if (pathDid == null || (did != null && !did.equals(pathDid))) {
+            return false;
+        }
+        String ticket = queryParam(req.uri(), "ticket");
+        String suppliedToken = queryParam(req.uri(), "t");
+        if (sink != null && boardTicket != null) {
+            return suppliedToken == null && tickets.isActive(boardTicket, playing)
+                    && (ticket == null || tickets.authorize(ticket, pathDid) == boardTicket);
+        }
+        if (ticket != null) {
+            if (tickets == null || suppliedToken != null || sink != null) {
+                return false;
+            }
+            boardTicket = tickets.authorize(ticket, pathDid);
+            return boardTicket != null;
+        }
+        boardTicket = null;
+        String current = currentToken();
+        if (current.isEmpty()) {
+            authenticatedToken = null;
             return true;
         }
-        String t = queryParam(req.uri(), "t");
-        if (t == null) {
+        if (suppliedToken == null && sink != null && !"DESCRIBE".equalsIgnoreCase(req.method())) {
+            suppliedToken = authenticatedToken;
+        }
+        if (suppliedToken == null || !MessageDigest.isEqual(suppliedToken.getBytes(StandardCharsets.UTF_8),
+                current.getBytes(StandardCharsets.UTF_8))) {
             return false;
         }
-        try {
-            return MessageDigest.isEqual(t.getBytes(StandardCharsets.UTF_8),
-                    rtspToken.getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            return false;
-        }
+        authenticatedToken = current;
+        return true;
     }
 
     private void denyUnauthorized(ChannelHandlerContext ctx, RtspRequest req) {
@@ -168,12 +193,15 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
 
         // 等待参数集（GOP 回放通常很快；冷启动等到下一个 IDR，约数秒）
         boolean got = sink.awaitConfig(4_000);
-        String host = req.header("host") != null ? req.header("host") : "127.0.0.1:8554";
+        String host = req.header("host") != null ? req.header("host") : URI.create(req.uri()).getRawAuthority();
+        if (host == null || host.contains("@")) {
+            host = "127.0.0.1:9554";
+        }
         String sdp = buildSdp(host, did);
         byte[] body = sdp.getBytes(StandardCharsets.UTF_8);
 
         StringBuilder sb = baseResponse(req, 200, "OK");
-        sb.append("Content-Base: rtsp://").append(host).append('/').append(did).append("/\r\n");
+        sb.append("Content-Base: rtsp://").append(host).append('/').append(did.replace("#", "%23")).append("/\r\n");
         sb.append("Content-Type: application/sdp\r\n");
         sb.append("Content-Length: ").append(body.length).append("\r\n");
         sb.append("\r\n");
@@ -200,7 +228,7 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
         if (sessionId == null) {
             sessionId = Integer.toHexString(System.identityHashCode(this) & 0x7FFFFFFF);
         }
-        String lower = req.uri().toLowerCase();
+        String lower = URI.create(req.uri()).getPath().toLowerCase();
         boolean isAudio = lower.contains("track1") || lower.contains("audio");
         String interleaved = isAudio ? "2-3" : "0-1";
         if (isAudio) {
@@ -228,6 +256,7 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
         sb.append("\r\n");
         send(ctx, sb);
         sink.startPlay();
+        playing = true;
         log.info("[{}] RTSP PLAY 开始（video={}, audio={}）", did, videoSetup, audioSetup);
     }
 
@@ -251,12 +280,24 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
         if (sink != null) {
             return;
         }
-        sink = new RtspStreamSink(did, ctx.channel(), 0, 2);
-        hub.subscribe(did, device.model(), connector.openerFor(device), sink);
+        RtspStreamSink candidate = new RtspStreamSink(did, ctx.channel(), 0, 2);
+        hub.subscribe(did, device.model(), connector.openerFor(device), candidate);
+        sink = candidate;
         subscribed = true;
+        if (boardTicket != null) {
+            boardCheck = ctx.executor().scheduleWithFixedDelay(() -> {
+                if (!tickets.isActive(boardTicket, playing)) {
+                    ctx.close();
+                }
+            }, 2, 2, TimeUnit.SECONDS);
+        }
     }
 
     private synchronized void cleanup() {
+        if (boardCheck != null) {
+            boardCheck.cancel(false);
+            boardCheck = null;
+        }
         if (subscribed && sink != null && did != null) {
             hub.unsubscribe(did, sink);
             subscribed = false;
@@ -298,6 +339,7 @@ public final class RtspServerHandler extends SimpleChannelInboundHandler<RtspReq
             }
         }
         s.append("a=control:track0\r\n");
+        if (ExternalInputs.isExternal(streamDid)) return s.toString();
 
         // 音频（Opus 48k/2）
         s.append("m=audio 0 RTP/AVP ").append(RtspStreamSink.PT_OPUS).append("\r\n");

@@ -33,8 +33,8 @@ import java.util.concurrent.TimeUnit;
  * <p>设计目标：优于「摄像头直连 HA」。直连方案里 HA 只拿到画面流，分析能力要另配
  * Frigate/Double Take；本集成让 HA 直接消费 aiNVR 的结构化识别结果：</p>
  * <ul>
- *   <li>每台摄像头一个 HA <strong>设备</strong>，自动注册 4 个二进制传感器
- *       （motion / person / vehicle / pet，{@code off_delay} 自动回落）+
+ *   <li>每台摄像头一个 HA <strong>设备</strong>，自动注册二进制传感器
+ *       （{@code off_delay} 自动回落）+
  *       1 个画面实体（MQTT camera，快照经 {@link LiveFrameService} 周期发布）；</li>
  *   <li>事件流：{@code {base}/events/{did}} 发布 JSON 事件载荷（含类型/置信度/检测框），
  *       自动化直接按对象类型写条件；</li>
@@ -52,7 +52,9 @@ public class HaMqttService {
 
     private static final Logger log = LoggerFactory.getLogger(HaMqttService.class);
     /** AI 事件 → 二进制传感器的类型集合（与 AI 精化类型一致）。 */
-    private static final List<String> SENSOR_TYPES = List.of("motion", "person", "vehicle", "pet");
+    private static final Map<String, String> SENSOR_NAMES = Map.of(
+            "motion", "画面变动", "person", "人形检测", "vehicle", "车辆检测", "pet", "宠物检测",
+            "stationary", "静止人员", "loitering", "长时间滞留");
 
     private final AppSettingsStore settingsStore;
     private final EventStore events;
@@ -270,7 +272,7 @@ public class HaMqttService {
             }
             publishEvent(cfg, e);
             String type = e.type() == null ? "" : e.type();
-            if (SENSOR_TYPES.contains(type)) {
+            if (SENSOR_NAMES.containsKey(type)) {
                 publishSensor(cfg, e.did(), type, "ON");
             } else if ("offline".equals(type) || "reconnect".equals(type)) {
                 publishString(topic(cfg, "cam/" + e.did() + "/availability"),
@@ -293,7 +295,7 @@ public class HaMqttService {
             }
             publishEvent(cfg, e);
             String type = e.type() == null ? "" : e.type();
-            if (SENSOR_TYPES.contains(type)) {
+            if (SENSOR_NAMES.containsKey(type)) {
                 publishSensor(cfg, e.did(), type, "ON");
             }
             publishLiveFrame(cfg, e.did());
@@ -351,11 +353,11 @@ public class HaMqttService {
                 publishDiscovery(cfg, d);
                 publishString(topic(cfg, "cam/" + d.did() + "/availability"),
                         d.online() ? "online" : "offline", true);
-                for (String type : SENSOR_TYPES) {
+                for (String type : SENSOR_NAMES.keySet()) {
                     publishString(topic(cfg, "cam/" + d.did() + "/" + type), "OFF", true);
                 }
             }
-            log.info("MQTT discovery 已发布：{} 台摄像头 × 5 实体", devs.size());
+            log.info("MQTT discovery 已发布：{} 台摄像头 × {} 实体", devs.size(), SENSOR_NAMES.size() + 1);
         } catch (Exception e) {
             log.warn("MQTT discovery 发布失败：{}", e.getMessage());
         }
@@ -374,20 +376,15 @@ public class HaMqttService {
                 Map.of("topic", topic(cfg, "status")),
                 Map.of("topic", topic(cfg, "cam/" + did + "/availability")));
 
-        // 4 个二进制传感器：motion / person / vehicle / pet（off_delay 自动回落 OFF）
-        String[][] sensors = {
-                {"motion", "画面变动"},
-                {"person", "人形检测"},
-                {"vehicle", "车辆检测"},
-                {"pet", "宠物检测"}};
-        for (String[] s : sensors) {
-            Map<String, Object> conf = baseConfig(prefix, "binary_sensor",
-                    "ainvr_" + did + "_" + s[0], s[1], device, availability);
-            conf.put("state_topic", topic(cfg, "cam/" + did + "/" + s[0]));
+        for (var sensor : SENSOR_NAMES.entrySet()) {
+            String sensorId = "ainvr_" + did + "_" + sensor.getKey();
+            Map<String, Object> conf = baseConfig(prefix, "binary_sensor", sensorId,
+                    sensor.getValue(), device, availability);
+            conf.put("state_topic", topic(cfg, "cam/" + did + "/" + sensor.getKey()));
             conf.put("payload_on", "ON");
             conf.put("payload_off", "OFF");
             conf.put("off_delay", ((Number) cfg.get("offDelaySec")).intValue());
-            publishJson(prefix + "/binary_sensor/ainvr_" + did + "_" + s[0] + "/config", conf);
+            publishJson(prefix + "/binary_sensor/" + sensorId + "/config", conf);
         }
 
         // 画面实体：MQTT camera（周期快照 + AI 事件即时快照）

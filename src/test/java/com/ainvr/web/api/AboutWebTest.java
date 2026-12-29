@@ -8,12 +8,23 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** /api/about：版本、启动时间与运行时长；不依赖鉴权链路（standalone 装配）。 */
 class AboutWebTest {
+
+    @Test
+    void mavenVersionMatchesPackageManifest() throws Exception {
+        var manifest = new java.util.Properties();
+        try (var reader = java.nio.file.Files.newBufferedReader(java.nio.file.Path.of("飞牛打包/template/manifest"))) {
+            manifest.load(reader);
+        }
+        assertEquals(manifest.getProperty("version"), java.util.ResourceBundle.getBundle("application-build")
+                .getString("ainvr.version"));
+    }
 
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AboutController())
             .setControllerAdvice(new GlobalExceptionHandler())

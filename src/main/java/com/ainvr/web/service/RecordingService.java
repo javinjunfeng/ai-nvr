@@ -19,7 +19,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
-import java.nio.file.attribute.FileTime;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -41,7 +40,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * MP4 分段录像管理：按 DID 启停 {@link RecordingSink}（订阅全局 StreamHub，与预览/RTSP 共享单通道），
@@ -51,50 +49,12 @@ import java.util.regex.Pattern;
 public class RecordingService {
 
     private static final Logger log = LoggerFactory.getLogger(RecordingService.class);
-    /**
-     * rec-&lt;did&gt;-&lt;序号&gt;-&lt;时间&gt;.mp4。
-     * 序号用 {@code %03d} 生成（至少 3 位、不足补零），超过 999 后自然变 4 位（1000、1001…），
-     * 故此处按“3 位及以上”匹配，避免长期录像序号超过 999 后无法识别。
-     */
-    private static final Pattern FILE_PATTERN =
-            Pattern.compile("rec-(.+?)-\\d{3,}-\\d{8}-\\d{6}\\.mp4");
-    /** 时间轴用：捕获 did、序号、日期(yyyyMMdd)、时间(HHmmss)。 */
-    private static final Pattern TIMELINE_PATTERN =
-            Pattern.compile("rec-(.+?)-(\\d{3,})-(\\d{8})-(\\d{6})\\.mp4");
     private static final DateTimeFormatter NAME_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final DateTimeFormatter NAME_TIME = DateTimeFormatter.ofPattern("HHmmss");
     /** 相邻分段起点间隔不超过该值（毫秒）视为同一次连续录像，用于推断中间段时长。 */
     private static final long MERGE_GAP_MS = 300_000L;
-    /** v2.3.1 列表缓存 TTL：弹层反复开关 / 批量操作后刷新等短间隔重复请求不再重扫磁盘。 */
-    private static final long LIST_CACHE_MS = 3_000L;
-    /** 索引后台刷新周期（秒）：捕捉正在写入分段的 size 增长（目录 mtime 不变）。 */
     private static final int INDEX_REFRESH_SEC = 30;
-    /** 列表缓存：key=didFilter（"*" 表示全部）。删除 / 目录切换时立即失效。 */
-    private volatile List<Map<String, Object>> listCache;
-    private volatile String listCacheKey;
-
-    /**
-     * v2.3.1 第三十一轮：录像分段内存索引（文件名 → size/lastModified）。
-     *
-     * <p>24/7 连续录像下目录会积累上万分段，原实现 list/timeline/dashboard 每次全目录
-     * listFiles + 每文件 2 次 stat，NAS 磁盘上秒级阻塞——概览每 30s 扫一遍、回放页每次
-     * 打开都扫。索引化后 API 只读内存；目录 mtime 变化（增删文件）才同步重扫一次，
-     * 另有后台定时刷新捕捉正在写入分段的 size 增长。</p>
-     */
-    private record SegMeta(long size, long lastModified, String relPath) {}
-
-    private final ConcurrentHashMap<String, SegMeta> segIndex = new ConcurrentHashMap<>();
-    /**
-     * 上次索引刷新时观察到的目录 mtime（高精度 FileTime，保留纳秒——{@link File#lastModified}
-     * 只有毫秒精度，分段写入间隔几毫秒会落在同一毫秒而漏检）。null 表示不可探测。
-     */
-    private volatile java.nio.file.attribute.FileTime indexDirMtime;
-    /**
-     * 首次索引构建是否完成。v2.3.1 第三十三轮：构造器改为<b>异步</b>构建索引——录像目录积累
-     * 上万分段时，同步扫盘会阻塞 Spring bean 初始化，导致端口延迟监听（nginx 502）与启动慢；
-     * 构建完成前 {@link #list}/{@link #timeline} 返回空（不缓存），完成后切回内存索引。
-     */
-    private volatile boolean indexReady;
+    private volatile RecordingIndex index;
     private final ScheduledExecutorService indexRefresher = Executors
             .newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "recording-index");
@@ -107,11 +67,6 @@ public class RecordingService {
     private final CameraConnector connector;
     private final RecordingStateStore stateStore;
     private final AppSettingsStore settingsStore;
-    /**
-     * 录像根目录，运行时可在“设置”页切换（见 {@link #updateRecordingDir}），故用 volatile 而非 final；
-     * 初始值优先取 Web 设置（settings.json），缺省回落到配置文件 {@code invr.recording-dir}。
-     */
-    private volatile File rootDir;
     /**
      * 生效的录像分段秒数，运行时可在“设置”页修改（见 {@link #updateSegmentSec}），volatile；
      * 初始值优先取 Web 设置（settings.json），缺省回落到配置文件 {@code invr.record-segment-sec}。
@@ -139,128 +94,17 @@ public class RecordingService {
         this.connector = connector;
         this.stateStore = stateStore;
         this.settingsStore = settingsStore;
-        this.rootDir = resolveInitialRootDir();
+        this.index = new RecordingIndex(resolveInitialRootDir());
         this.segmentSec = effectiveSegmentSec();
         this.retentionDays = effectiveRetentionDays();
         Integer wp = settingsStore.recordMaxPercent();
         this.waterPercent = (wp != null && wp > 0) ? Math.min(wp, 95) : 0;
-        ensureDir(rootDir);
-        // v2.3.1 索引化（第三十三轮修正）：启动<b>不阻塞</b>地异步构建索引——24/7 录像目录
-        // 积累上万分段时，同步扫盘（listFiles+逐文件 stat）会阻塞 Spring bean 初始化，
-        // 导致端口延迟监听（nginx 502）与启动慢（实测上万分段 60~120s）。改由后台单线程
-        // executor 构建，完成前 indexReady=false，list/timeline 返回空；完成后自动生效。
-        indexRefresher.execute(this::refreshIndexSafe);
-        indexRefresher.scheduleWithFixedDelay(this::refreshIndexSafe,
-                INDEX_REFRESH_SEC, INDEX_REFRESH_SEC, TimeUnit.SECONDS);
+        ensureDir(rootDir());
+        indexRefresher.scheduleWithFixedDelay(() -> index.refresh(), 0, INDEX_REFRESH_SEC, TimeUnit.SECONDS);
     }
 
-    /** 后台线程用的全量刷新：异常吞掉记日志，绝不让定时任务静默死亡。 */
-    private void refreshIndexSafe() {
-        try {
-            refreshIndex();
-        } catch (Throwable t) {
-            log.warn("录像索引后台刷新失败：{}", t.toString());
-        }
-    }
-
-    /** 全量扫描录像目录（含 摄像头名/日期 分层目录与旧版根目录平铺）并重建内存索引。 */
-    private void refreshIndex() {
-        File dir = rootDir;
-        ConcurrentHashMap<String, SegMeta> fresh = new ConcurrentHashMap<>();
-        for (File f : listSegmentFiles(dir)) {
-            String name = f.getName();
-            fresh.put(name, new SegMeta(f.length(), f.lastModified(), relPathOf(dir, f)));
-        }
-        segIndex.clear();
-        segIndex.putAll(fresh);
-        indexDirMtime = dirMtime(dir);
-        // 首次构建完成：list/timeline 从「未就绪返回空」切换到内存索引（缓存同步失效）。
-        if (!indexReady) {
-            indexReady = true;
-            invalidateListCache();
-        }
-    }
-
-    /** 递归列出录像目录下的分段文件（支持 根/摄像头/日期/文件 新布局与旧版根目录平铺）。 */
-    private static List<File> listSegmentFiles(File base) {
-        List<File> out = new ArrayList<>();
-        if (base == null || !base.isDirectory()) {
-            return out;
-        }
-        try (java.util.stream.Stream<java.nio.file.Path> s = Files.walk(base.toPath(), 3)) {
-            s.filter(Files::isRegularFile).forEach(p -> {
-                String n = p.getFileName().toString();
-                if (n.endsWith(".mp4") && FILE_PATTERN.matcher(n).matches()) {
-                    out.add(p.toFile());
-                }
-            });
-        } catch (IOException e) {
-            log.debug("录像目录扫描失败：{}", e.toString());
-        }
-        return out;
-    }
-
-    /** 文件相对录像根目录的路径；无法计算时回落文件名。 */
-    private static String relPathOf(File root, File file) {
-        try {
-            java.nio.file.Path rp = root.toPath().toAbsolutePath().normalize();
-            java.nio.file.Path fp = file.toPath().toAbsolutePath().normalize();
-            if (fp.startsWith(rp)) {
-                return rp.relativize(fp).toString().replace('\\', '/');
-            }
-        } catch (Exception ignore) {
-            // 忽略，回落文件名
-        }
-        return file.getName();
-    }
-
-    /** 索引是否已构建完成（供测试与状态查询）。 */
     boolean isIndexReady() {
-        return indexReady;
-    }
-
-    /**
-     * 目录结构信号（根目录与一级摄像头子目录的最大 mtime）；不可读返回 null。
-     * 新录像在 摄像头名/日期 目录内写入时由分段回调即时更新索引，此外一级目录 mtime 变化
-     * 可捕获新增摄像头目录/日期目录或旧版根目录直接增删文件。
-     */
-    private static java.nio.file.attribute.FileTime dirMtime(File dir) {
-        try {
-            java.nio.file.attribute.FileTime max = java.nio.file.Files.getLastModifiedTime(dir.toPath());
-            File[] kids = dir.listFiles(File::isDirectory);
-            if (kids != null) {
-                for (File k : kids) {
-                    try {
-                        java.nio.file.attribute.FileTime t = java.nio.file.Files.getLastModifiedTime(k.toPath());
-                        if (t.compareTo(max) > 0) {
-                            max = t;
-                        }
-                    } catch (IOException ignore) {
-                        // 子目录可能被并发删除
-                    }
-                }
-            }
-            return max;
-        } catch (IOException e) {
-            return null;
-        }
-    }
-
-    /**
-     * 目录 mtime 变化检测：录像目录有文件增删（新分段封段 / 用户手动放删文件）时
-     * 同步重扫一次索引；未变化则纯内存读。单次 stat 目录，代价可忽略。
-     * 另有分段事件回调（SEGMENT_INDEXER）与后台 30s 刷新双保险。
-     */
-    private void ensureIndexFresh() {
-        java.nio.file.attribute.FileTime mtime = dirMtime(rootDir);
-        if (mtime == null || indexDirMtime == null) {
-            return; // 探测不到 mtime：依赖事件回调与后台刷新兜底
-        }
-        if (!mtime.equals(indexDirMtime)) {
-            indexDirMtime = mtime;
-            refreshIndex();
-            invalidateListCache(); // 索引已变，列表缓存同步失效（缓存本身无 TTL）
-        }
+        return index.ready();
     }
 
     /** 启动时录像目录：Web 自定义设置优先，否则用配置文件默认值（相对路径相对运行目录）。 */
@@ -290,11 +134,17 @@ public class RecordingService {
     }
 
     public File rootDir() {
-        return rootDir;
+        return index.root();
     }
 
     public boolean isRecording(String did) {
-        return active.containsKey(did);
+        RecordingSink.Health health = health(did);
+        return health != null && health.healthy();
+    }
+
+    public RecordingSink.Health health(String did) {
+        RecordingSink sink = active.get(did);
+        return sink == null ? null : sink.health();
     }
 
     /** 该分段是否正在写入（尚未封段）：供回放 compat 层跳过对半成品 fMP4 的无效 remux。 */
@@ -310,7 +160,7 @@ public class RecordingService {
         return false;
     }
 
-    public Map<String, Object> start(String did, Long segmentSec) {
+    public synchronized Map<String, Object> start(String did, Long segmentSec) {
         if (active.containsKey(did)) {
             throw ApiException.conflict("该摄像头已在录像中");
         }
@@ -322,7 +172,7 @@ public class RecordingService {
         attach(did, device, seg);
         // 记录“期望持续录像”：此后即便服务重启 / 崩溃，也会在启动后自动恢复（显式停止才移除）。
         stateStore.enable(did, seg);
-        log.info("[{}] Web 触发录像开始（{}s/段，目录 {}）", did, seg, rootDir.getAbsolutePath());
+        log.info("[{}] Web 触发录像开始（{}s/段，目录 {}）", did, seg, rootDir().getAbsolutePath());
         return Map.of("did", did, "recording", true, "segmentSec", seg);
     }
 
@@ -352,7 +202,7 @@ public class RecordingService {
             throw ApiException.notFound("设备列表中未找到 did=" + did);
         }
         long seg = segmentSec == null || segmentSec <= 0 ? this.segmentSec : segmentSec;
-        RecordingSink sink = new RecordingSink(did, rootDir, device.name(), seg, SEGMENT_INDEXER);
+        RecordingSink sink = new RecordingSink(did, rootDir(), device.name(), seg, index);
         int primed = 0;
         if (preRollSec > 0) {
             List<com.ainvr.miss.MissPacket> preRoll = hub.preRollPackets(did, preRollSec * 1000L);
@@ -361,10 +211,9 @@ public class RecordingService {
                 primed = preRoll.size();
             }
         }
-        hub.subscribe(did, device.model(), connector.openerFor(device), sink);
-        active.put(did, sink);
+        subscribe(device, sink);
         log.info("[{}] 运动侦测触发临时录像（{}s/段，目录 {}，前摇 {}s / 回灌 {} 包）", did, seg,
-                rootDir.getAbsolutePath(), preRollSec, primed);
+                rootDir().getAbsolutePath(), preRollSec, primed);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("did", did);
         result.put("recording", true);
@@ -399,13 +248,10 @@ public class RecordingService {
      */
     public synchronized void stopForSleep(String did) {
         RecordingSink sink = detach(did);
-        if (sink == null) {
-            return;
-        }
         if (isPersistentRecording(did)) {
             sleepPaused.add(did);
             log.info("[{}] 摄像头休眠，暂停持续录像（保留期望标记，唤醒后自动恢复）", did);
-        } else {
+        } else if (sink != null) {
             log.info("[{}] 摄像头休眠，已停止录像", did);
         }
     }
@@ -446,36 +292,27 @@ public class RecordingService {
 
     /** 用当前 {@link #rootDir} 为摄像头建立录像订阅（不碰持续录像状态），供 start 与切目录重连复用。 */
     private void attach(String did, CameraDevice device, long seg) {
-        RecordingSink sink = new RecordingSink(did, rootDir, device.name(), seg, SEGMENT_INDEXER);
-        hub.subscribe(did, device.model(), connector.openerFor(device), sink);
-        active.put(did, sink);
+        RecordingSink sink = new RecordingSink(did, rootDir(), device.name(), seg, index);
+        subscribe(device, sink);
     }
 
-    /**
-     * 分段事件驱动的索引维护（回调在录像线程内触发，必须轻量：纯内存操作）。
-     * 目录 mtime 轮询在粗粒度文件系统上不可靠（1~2s 延迟/粒度），封段必须立即对录像页可见，
-     * 事件回调是唯一可靠渠道。
-     */
-    private final com.ainvr.record.Mp4SegmentRecorder.SegmentListener SEGMENT_INDEXER =
-            new com.ainvr.record.Mp4SegmentRecorder.SegmentListener() {
-                @Override
-                public void onSegmentOpen(String name, File file) {
-                    // 文件尚在写入：登记占位（size 取当前值，30s 后台刷新与封段回调会更新）
-                    segIndex.putIfAbsent(name, new SegMeta(file.length(), file.lastModified(),
-                            relPathOf(rootDir, file)));
-                    invalidateListCache();
-                }
+    private void subscribe(CameraDevice device, RecordingSink sink) {
+        try {
+            hub.subscribe(device.did(), device.model(), connector.openerFor(device), sink);
+            active.put(device.did(), sink);
+        } catch (RuntimeException failure) {
+            sink.close();
+            throw failure;
+        }
+    }
 
-                @Override
-                public void onSegmentClose(String name, File file, long size, long lastModified) {
-                    segIndex.put(name, new SegMeta(size, lastModified, relPathOf(rootDir, file)));
-                    invalidateListCache();
-                }
-            };
-
-    public Map<String, Object> stop(String did) {
+    public synchronized Map<String, Object> stop(String did) {
         RecordingSink sink = detach(did);
         if (sink == null) {
+            if (sleepPaused.remove(did) || isPersistentRecording(did)) {
+                stateStore.disable(did);
+                return Map.of("did", did, "recording", false, "videoPackets", 0, "segments", 0);
+            }
             throw ApiException.badRequest("该摄像头当前未在录像");
         }
         // 仅“显式停止”才取消持续录像标记；进程关闭 / 崩溃 / 切换目录不走这里，重启后仍会恢复。
@@ -505,7 +342,7 @@ public class RecordingService {
      *
      * @return 本轮新恢复的摄像头数量
      */
-    public int reconcile() {
+    public synchronized int reconcile() {
         Map<String, Long> wanted;
         try {
             wanted = stateStore.cameras();
@@ -549,70 +386,8 @@ public class RecordingService {
         active.clear();
     }
 
-    /** 枚举录像分段文件（仅根目录下的 mp4，HLS 缓存子目录不计）。结果缓存 {@value #LIST_CACHE_MS}ms。 */
     public List<Map<String, Object>> list(String didFilter) throws IOException {
-        ensureIndexFresh();
-        if (!indexReady) {
-            // 索引构建中（启动后短暂窗口）：返回空且不缓存，避免把空结果写进 listCache
-            // 导致就绪后仍需等 TTL；前端显示空态，索引就绪后下一次请求自动可见。
-            return List.of();
-        }
-        String key = (didFilter == null || didFilter.isBlank()) ? "*" : didFilter;
-        List<Map<String, Object>> cached = listCache;
-        if (cached != null && key.equals(listCacheKey)) {
-            return cached;
-        }
-        List<Map<String, Object>> out = scanList(didFilter);
-        listCache = out;
-        listCacheKey = key;
-        return out;
-    }
-
-    private void invalidateListCache() {
-        listCache = null;
-        listCacheKey = null;
-    }
-
-    private List<Map<String, Object>> scanList(String didFilter) {
-        // v2.3.1 索引化：读内存索引，不再 listFiles + 逐文件 stat（万级分段在 NAS 上秒级阻塞）。
-        // 正在写入的当前分段可能尚未进索引（30s 后台刷新窗口内）：对 active 的 currentSegmentName
-        // 现场补一次 stat，保证「录制中」列表立即完整可见。
-        for (RecordingSink sink : active.values()) {
-            String cur = sink.currentSegmentName();
-            if (cur != null && !cur.isBlank() && !segIndex.containsKey(cur)) {
-                File f = findSegmentFile(cur);
-                if (f != null && f.isFile()) {
-                    segIndex.put(cur, new SegMeta(f.length(), f.lastModified(), relPathOf(rootDir, f)));
-                }
-            }
-        }
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Map.Entry<String, SegMeta> e : segIndex.entrySet()) {
-            String name = e.getKey();
-            Matcher m = FILE_PATTERN.matcher(name);
-            if (!m.matches()) {
-                continue;
-            }
-            String did = m.group(1);
-            if (didFilter != null && !didFilter.isBlank() && !didFilter.equals(did)) {
-                continue;
-            }
-            // 只有“当前正在写入、尚未封段”的那一个文件标记为录制中；
-            // 已切完的历史分段即使该设备仍在录像，也不再显示录制中。
-            RecordingSink sink = active.get(did);
-            boolean recording = sink != null && name.equals(sink.currentSegmentName());
-            SegMeta meta = e.getValue();
-            out.add(Map.of(
-                    "did", did,
-                    "name", name,
-                    "size", meta.size(),
-                    "lastModified", meta.lastModified(),
-                    // v2.3.1 绝对路径：飞牛桌面内供「在文件管理中打开」（openFile）
-                    "path", segmentFile(name, meta).toPath().toAbsolutePath().toString(),
-                    "recording", recording));
-        }
-        out.sort(Comparator.comparingLong((Map<String, Object> x) -> (long) x.get("lastModified")).reversed());
-        return out;
+        return index.list(didFilter, writingSegments());
     }
 
     /**
@@ -637,19 +412,11 @@ public class RecordingService {
         String dayPart = day.format(NAME_DATE);
         long nominalMs = props.getRecordSegmentSec() * 1000L;
 
-        // v2.3.1 索引化：回放页每次打开都全目录 listFiles 是「加载回放慢」的元凶之一，改读内存索引
-        ensureIndexFresh();
-        if (!indexReady) {
-            Map<String, Object> pending = new HashMap<>();
-            pending.put("did", did);
-            pending.put("date", day.toString());
-            pending.put("segments", List.of());
-            return pending; // 索引构建中：返回空段列表，就绪后重试自动可见
-        }
+        Map<String, RecordingIndex.Segment> segments = index.snapshot(false);
         List<Map<String, Object>> segs = new ArrayList<>();
-        for (Map.Entry<String, SegMeta> e : segIndex.entrySet()) {
+        for (Map.Entry<String, RecordingIndex.Segment> e : segments.entrySet()) {
             String fname = e.getKey();
-            Matcher m = TIMELINE_PATTERN.matcher(fname);
+            Matcher m = RecordingIndex.FILE_PATTERN.matcher(fname);
             if (!m.matches() || !did.equals(m.group(1)) || !dayPart.equals(m.group(3))) {
                 continue;
             }
@@ -659,7 +426,7 @@ public class RecordingService {
             long startMs = ldt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
             RecordingSink sink = active.get(did);
             boolean recording = sink != null && fname.equals(sink.currentSegmentName());
-            SegMeta meta = e.getValue();
+            RecordingIndex.Segment meta = e.getValue();
             Map<String, Object> seg = new HashMap<>();
             seg.put("name", fname);
             seg.put("idx", Integer.parseInt(m.group(2)));
@@ -710,23 +477,19 @@ public class RecordingService {
         if (toMs <= fromMs) {
             throw ApiException.badRequest("结束时间必须晚于开始时间");
         }
-        ensureIndexFresh();
-        if (!indexReady) {
-            // 导出属于用户主动请求：索引尚未构建完成时同步构建一次，避免直接返回「无录像」。
-            refreshIndex();
-        }
+        Map<String, RecordingIndex.Segment> segments = index.snapshot(true);
         long nominalMs = effectiveSegmentSec() * 1000L;
         RecordingSink sink = active.get(did);
         String curName = sink == null ? null : sink.currentSegmentName();
         List<RawSeg> raw = new ArrayList<>();
-        for (Map.Entry<String, SegMeta> e : segIndex.entrySet()) {
+        for (Map.Entry<String, RecordingIndex.Segment> e : segments.entrySet()) {
             String fname = e.getKey();
-            Matcher m = TIMELINE_PATTERN.matcher(fname);
+            Matcher m = RecordingIndex.FILE_PATTERN.matcher(fname);
             if (!m.matches() || !did.equals(m.group(1))) {
                 continue;
             }
-            SegMeta meta = e.getValue();
-            File f = segmentFile(fname, meta);
+            RecordingIndex.Segment meta = e.getValue();
+            File f = meta.file();
             if (!f.isFile()) {
                 continue;
             }
@@ -772,79 +535,22 @@ public class RecordingService {
 
     /** 安全解析录像文件（禁止路径穿越；支持 摄像头名/日期 分层目录与旧版根目录平铺）。 */
     public File resolveFile(String name) {
-        if (name == null || name.contains("/") || name.contains("\\") || name.contains("..")
-                || !name.endsWith(".mp4")) {
-            throw ApiException.badRequest("非法文件名");
-        }
-        File f = null;
-        SegMeta meta = segIndex.get(name);
-        if (meta != null) {
-            f = segmentFile(name, meta);
-        }
-        if (f == null || !f.isFile()) {
-            // 未入索引 / 旧版平铺文件兜底
-            File legacy = new File(rootDir, name);
-            if (legacy.isFile()) {
-                f = legacy;
-            }
-        }
-        if (f == null || !f.isFile()) {
-            f = findSegmentFile(name);
-        }
-        if (f == null || !f.isFile()) {
-            throw ApiException.notFound("录像文件不存在：" + name);
-        }
-        return f;
-    }
-
-    /** 由索引记录解析分段绝对文件（relPath 越界时回落根目录文件名）。 */
-    private File segmentFile(String name, SegMeta meta) {
-        String rel = meta != null && meta.relPath() != null && !meta.relPath().isBlank()
-                ? meta.relPath() : name;
-        try {
-            java.nio.file.Path root = rootDir.toPath().toAbsolutePath().normalize();
-            File f = root.resolve(rel).normalize().toFile();
-            java.nio.file.Path fp = f.toPath().toAbsolutePath().normalize();
-            if (fp.startsWith(root)) {
-                return f;
-            }
-        } catch (Exception ignore) {
-            // 非法相对路径回落根目录文件名
-        }
-        return new File(rootDir, name);
-    }
-
-    /** 按文件名查找分段文件（索引缺失兜底：遍历 根/摄像头/日期 与旧平铺）。 */
-    private File findSegmentFile(String name) {
-        SegMeta meta = segIndex.get(name);
-        if (meta != null) {
-            File f = segmentFile(name, meta);
-            if (f.isFile()) {
-                return f;
-            }
-        }
-        for (File f : listSegmentFiles(rootDir)) {
-            if (name.equals(f.getName())) {
-                return f;
-            }
-        }
-        return null;
+        return index.resolveFile(name);
     }
 
     public void delete(String name) {
-        File f = resolveFile(name);
+        RecordingIndex current = index;
+        File file = current.resolveFile(name);
         // 正在写入的分段由 Mp4SegmentRecorder 持有 FFmpeg 句柄：Linux 上 unlink 后录制线程
         // 仍会往已无目录项的 inode 写，数据静默丢失且空间要等封段才释放；Windows 上则直接失败。
         if (writingSegments().contains(name)) {
             throw ApiException.conflict("该分段正在录制中，请等待封段后再删除");
         }
         try {
-            Files.deleteIfExists(f.toPath());
-        } catch (IOException e) {
-            throw ApiException.badRequest("删除失败：" + e.getMessage());
+            current.delete(file);
+        } catch (IOException failure) {
+            throw ApiException.badRequest("删除失败：" + failure.getMessage());
         }
-        segIndex.remove(name);
-        invalidateListCache();
     }
 
     // ===================== 批量操作（v1.2.2） =====================
@@ -899,6 +605,7 @@ public class RecordingService {
      */
     public Map<String, Object> deleteBatch(List<String> names) {
         validateBatch(names, MAX_BATCH_DELETE);
+        RecordingIndex current = index;
         Set<String> writing = writingSegments();
         List<String> deleted = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
@@ -909,16 +616,15 @@ public class RecordingService {
                 continue;
             }
             try {
-                if (!FILE_PATTERN.matcher(name).matches()) {
+                if (!RecordingIndex.FILE_PATTERN.matcher(name).matches()) {
                     throw ApiException.badRequest("非法文件名");
                 }
-                File f = resolveFile(name);
+                File f = current.resolveFile(name);
                 if (writing.contains(name)) {
                     skipped.add(name);
                     continue;
                 }
-                if (Files.deleteIfExists(f.toPath())) {
-                    segIndex.remove(name);
+                if (current.delete(f)) {
                     deleted.add(name);
                 } else {
                     failed.add(failure(name, "文件已不存在"));
@@ -931,7 +637,6 @@ public class RecordingService {
         }
         log.info("批量删除录像：成功 {} 个、跳过录制中 {} 个、失败 {} 个",
                 deleted.size(), skipped.size(), failed.size());
-        invalidateListCache();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("deleted", deleted);
         out.put("skipped", skipped);
@@ -954,7 +659,7 @@ public class RecordingService {
             if (name == null || name.isBlank() || !seen.add(name)) {
                 continue;
             }
-            if (!FILE_PATTERN.matcher(name).matches()) {
+            if (!RecordingIndex.FILE_PATTERN.matcher(name).matches()) {
                 skipUnavailable++;
                 continue;
             }
@@ -1011,8 +716,9 @@ public class RecordingService {
      * 当前录像相关设置信息，供“设置”页展示（RTSP 端口由 Controller 结合 {@code RtspServer} 补充）。
      */
     public Map<String, Object> settingsInfo() {
-        File dir = rootDir;
-        long count = listSegmentFiles(dir).size();
+        RecordingIndex current = index;
+        File dir = current.root();
+        long count = current.snapshot(true).size();
         Integer segCustom = settingsStore.recordSegmentSec();
         String dirCustom = settingsStore.recordingDir();
         Map<String, Object> m = new LinkedHashMap<>();
@@ -1028,7 +734,7 @@ public class RecordingService {
         m.put("retentionCustomized", retCustom != null && retCustom > 0);
         m.put("waterPercent", waterPercent);
         m.put("recordingCount", count);
-        m.put("activeCount", active.size());
+        m.put("activeCount", active.values().stream().filter(sink -> sink.health().healthy()).count());
         m.put("freeSpace", dir.exists() ? dir.getFreeSpace() : 0L);
         m.put("totalSpace", dir.exists() ? dir.getTotalSpace() : 0L);
         m.put("dataDir", DataDir.get().toString());
@@ -1056,9 +762,9 @@ public class RecordingService {
 
         File current;
         try {
-            current = rootDir.getCanonicalFile();
+            current = rootDir().getCanonicalFile();
         } catch (IOException e) {
-            current = rootDir.getAbsoluteFile();
+            current = rootDir().getAbsoluteFile();
         }
         if (abs.equals(current)) {
             // 目录相同：仍把偏好落盘（例如把相对路径确认为当前绝对路径），但不重接录像订阅
@@ -1066,15 +772,15 @@ public class RecordingService {
             return settingsInfo();
         }
 
-        // 先在旧目录对所有正在录像的路正常封段并解除订阅（不取消持续录像标记）
-        List<String> running = detachAll();
-        // 切换根目录并持久化（先确保目录可用，再落盘，避免保存一个不可用路径）
-        this.rootDir = abs;
-        segIndex.clear();
-        indexDirMtime = null; // 强制下次 list/timeline 同步重建新目录的索引
-        invalidateListCache();
-        ensureDir(abs);
+        RecordingIndex replacement = new RecordingIndex(abs);
+        replacement.refresh();
+        if (!replacement.ready()) {
+            throw ApiException.badRequest("无法读取录像目录：" + abs);
+        }
         settingsStore.saveRecordingDir(reset ? null : abs.getAbsolutePath());
+        List<String> running = detachAll();
+        index.retire();
+        this.index = replacement;
         log.info("录像存储目录已切换为：{}（{} 路录像将在新目录继续）", abs.getAbsolutePath(), running.size());
         // 用当前目录与分段重建订阅；设备暂不可达不阻断，交由 reconcile 下一轮用新目录补录
         reattachAll(running);
@@ -1133,37 +839,7 @@ public class RecordingService {
      * 保留天数为 0（永久）时不清理；任何正在写入的分段都不删除。返回删除的文件数量。</p>
      */
     public int cleanupExpired() {
-        int days = retentionDays;
-        if (days <= 0) {
-            return 0;
-        }
-        File dir = rootDir;
-        List<File> files = listSegmentFiles(dir);
-        if (files.isEmpty()) {
-            return 0;
-        }
-        // 所有正在写入的分段名一律不删（它们的时间戳也很新，双重保险）。
-        Set<String> writing = writingSegments();
-        long cutoff = System.currentTimeMillis() - days * 24L * 60 * 60 * 1000;
-        int removed = 0;
-        for (File f : files) {
-            try {
-                if (writing.contains(f.getName()) || f.lastModified() >= cutoff) {
-                    continue;
-                }
-                if (Files.deleteIfExists(f.toPath())) {
-                    segIndex.remove(f.getName());
-                    removed++;
-                    log.info("清理过期录像（保留 {} 天）：{}", days, f.getName());
-                }
-            } catch (IOException e) {
-                log.warn("清理录像失败 {}：{}", f.getName(), e.getMessage());
-            }
-        }
-        if (removed > 0) {
-            log.info("录像保留清理完成：共删除 {} 个过期分段", removed);
-        }
-        return removed;
+        return new RecordingRetention(index, this::writingSegments).expired(retentionDays);
     }
 
     /**
@@ -1199,51 +875,16 @@ public class RecordingService {
      * <p>与保留天数策略（按时间）互补：天数保证"最多留多久"，水位保证"最多占多少"。</p>
      */
     public int cleanupByWaterLevel() {
-        int pct = waterPercent;
-        if (pct <= 0) {
+        RecordingIndex current = index;
+        if (waterPercent <= 0) {
             return 0;
         }
-        File dir = rootDir;
-        long total = dir.getTotalSpace();
+        long total = current.root().getTotalSpace();
         if (total <= 0) {
-            return 0; // 无法取得卷容量（网络盘等），跳过，避免误删
-        }
-        long allowed = waterLimitBytes(total);
-        List<File> files = listSegmentFiles(dir);
-        if (files.isEmpty()) {
             return 0;
         }
-        Set<String> writing = writingSegments();
-        files.sort(Comparator.comparingLong(File::lastModified));
-        long used = 0;
-        for (File f : files) {
-            used += f.length();
-        }
-        int removed = 0;
-        for (File f : files) {
-            if (used <= allowed) {
-                break;
-            }
-            if (writing.contains(f.getName())) {
-                continue;
-            }
-            long len = f.length();
-            try {
-                if (Files.deleteIfExists(f.toPath())) {
-                    segIndex.remove(f.getName());
-                    used -= len;
-                    removed++;
-                    log.info("容量水位覆盖（水位 {}%）：删除最旧分段 {}", pct, f.getName());
-                }
-            } catch (IOException e) {
-                log.warn("容量水位清理失败 {}：{}", f.getName(), e.getMessage());
-                break; // 删除失败（占用中）则本轮停止，避免反复报错
-            }
-        }
-        if (removed > 0) {
-            log.info("容量水位清理完成：共删除 {} 个分段（当前占用已回落）", removed);
-        }
-        return removed;
+        long limit = waterLimitBytes(total);
+        return limit <= 0 ? 0 : new RecordingRetention(current, this::writingSegments).overLimit(limit);
     }
 
     /** 解除全部活动录像订阅（在旧目录 / 旧参数下正常封段），返回被拆除的 did 快照。 */
@@ -1259,6 +900,9 @@ public class RecordingService {
 
     /** 用当前 {@link #rootDir} 与各路段时长（持久化期望状态，缺省取生效值）重建订阅。 */
     private void reattachAll(List<String> dids) {
+        if (dids.isEmpty()) {
+            return;
+        }
         Map<String, Long> segMap = stateStore.cameras();
         for (String did : dids) {
             try {

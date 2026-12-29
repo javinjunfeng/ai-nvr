@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -68,7 +69,7 @@ public final class RtspPlayer {
     };
 
     private final String did;
-    private final String rtspUrl;
+    private final Callable<String> rtspUrl;
     private volatile Listener listener;
     private final AtomicLong seq = new AtomicLong();
 
@@ -97,7 +98,7 @@ public final class RtspPlayer {
     private int surfaceW;
     private int surfaceH;
 
-    public RtspPlayer(String did, String rtspUrl, Listener listener) {
+    public RtspPlayer(String did, Callable<String> rtspUrl, Listener listener) {
         this.did = did;
         this.rtspUrl = rtspUrl;
         this.listener = listener == null ? NOOP : listener;
@@ -216,7 +217,7 @@ public final class RtspPlayer {
     // ===================== 抓取线程主循环 =====================
 
     private void runLoop() {
-        log.info("[{}] 播放线程启动（原始分辨率，不做 native 缩放），url={}", did, rtspUrl);
+        log.info("[{}] 播放线程启动（原始分辨率，不做 native 缩放）", did);
         while (!stopped) {
             if (offline) {
                 setState(PlayerState.OFFLINE);
@@ -230,7 +231,11 @@ public final class RtspPlayer {
                 // start() 会在 JavaCV 的 avcodec 全局锁上排队，排队期间不计入首帧超时：
                 // 先清零，待 start 成功返回、真正开始收流后再打点
                 connectStartMs = 0L;
-                g = buildGrabber();
+                String url = rtspUrl.call();
+                if (stopped || offline) {
+                    continue;
+                }
+                g = buildGrabber(url);
                 g.start();
                 grabber = g;
                 connectStartMs = System.currentTimeMillis();
@@ -255,7 +260,7 @@ public final class RtspPlayer {
                 }
             } catch (Exception e) {
                 if (!stopped && !offline) {
-                    log.warn("[{}] 取流异常：{}", did, e.toString());
+                    log.warn("[{}] 取流异常：{}", did, e.getClass().getSimpleName());
                 }
             } finally {
                 closeGrabber();
@@ -304,7 +309,7 @@ public final class RtspPlayer {
         log.info("[{}] 播放线程退出", did);
     }
 
-    private FFmpegFrameGrabber buildGrabber() {
+    private FFmpegFrameGrabber buildGrabber(String rtspUrl) {
         FFmpegFrameGrabber g = new FFmpegFrameGrabber(rtspUrl);
         // 服务端仅支持 RTP-over-TCP interleaved
         g.setOption("rtsp_transport", "tcp");
@@ -423,12 +428,12 @@ public final class RtspPlayer {
         try {
             g.stop();
         } catch (FrameGrabber.Exception e) {
-            log.debug("[{}] grabber.stop 异常：{}", did, e.toString());
+            log.debug("[{}] grabber.stop 异常：{}", did, e.getClass().getSimpleName());
         }
         try {
             g.release();
         } catch (FrameGrabber.Exception e) {
-            log.debug("[{}] grabber.release 异常：{}", did, e.toString());
+            log.debug("[{}] grabber.release 异常：{}", did, e.getClass().getSimpleName());
         }
     }
 

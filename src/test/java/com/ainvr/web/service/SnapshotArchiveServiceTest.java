@@ -134,6 +134,22 @@ class SnapshotArchiveServiceTest {
     }
 
     @Test
+    void newPresenceEventsAreArchivedWithoutRefinement() throws Exception {
+        var store = new EventStore(tmp);
+        var settings = new AppSettingsStore(tmp);
+        settings.saveSnapshotArchive(true, tmp.resolve("archive").toString());
+        var service = new SnapshotArchiveService(settings, store);
+        var stationary = store.add("d1", "前门", "stationary", "info", "静止", 0.9, jpegBytes(4), List.of());
+        var loitering = store.add("d1", "前门", "loitering", "warning", "滞留", 0.9, jpegBytes(5), List.of());
+        service.shutdown();
+        for (var event : List.of(stationary, loitering)) {
+            Path archive = service.archivedPathOf(event.id()).orElseThrow();
+            assertTrue(archive.getFileName().toString().endsWith("-" + event.type() + ".jpg"));
+            assertEquals(-1L, Files.mismatch(store.snapshotPath(event.snapshot()), archive));
+        }
+    }
+
+    @Test
     void disabledArchiveSkipsCopy() throws Exception {
         Path data = tmp.resolve("data2");
         Path arch = tmp.resolve("archive2");

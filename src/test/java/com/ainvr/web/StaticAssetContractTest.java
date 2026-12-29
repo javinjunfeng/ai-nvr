@@ -24,10 +24,32 @@ class StaticAssetContractTest {
     }
 
     @Test
+    void presenceControlsAndEventTypesArePackaged() throws Exception {
+        String html = resource("index.html");
+        String js = resource("presence.js");
+        assertTrue(html.contains("style.css?v=127"));
+        assertTrue(html.contains("presence.js?v=126") && html.indexOf("presence.js") < html.indexOf("app.js?v=126"));
+        for (String field : java.util.List.of("setStationaryEnabled", "setLoiteringEnabled", "setStationarySec",
+                "setLoiteringSec", "setPresenceSampleSec", "setPresenceAllDids", "setPresenceDids", "btnSavePresence")) {
+            assertTrue(html.contains("id=\"" + field + "\"") && js.contains("$('" + field + "')"), field);
+        }
+        for (String type : java.util.List.of("stationary", "loitering")) {
+            assertTrue(html.contains("data-evtype=\"" + type + "\""));
+            assertTrue(html.substring(html.indexOf("id=\"setNotifyTypes\"")).contains("value=\"" + type + "\""));
+        }
+        assertTrue(js.contains("api/settings/presence") && js.contains("method: 'PUT'"));
+        assertTrue(resource("app.js").contains("presence.load()"));
+    }
+
+    @Test
     void overlayBackNavigationAssetsArePackaged() throws Exception {
         String html = resource("index.html");
         String js = resource("app.js");
         String css = resource("style.css");
+        for (String module : java.util.List.of("api.js", "format.js", "dashboard.js")) {
+            assertFalse(resource(module).isBlank());
+            assertTrue(html.indexOf(module + "?v=125") >= 0 && html.indexOf(module) < html.indexOf("app.js?v=126"));
+        }
 
         assertTrue(html.contains("btnPreviewBack"), "预览弹层缺少应用内返回按钮");
         assertTrue(html.contains("btnPlayerBack"), "回放弹层缺少应用内返回按钮");
@@ -158,8 +180,10 @@ class StaticAssetContractTest {
         assertTrue(js.contains("talk.pacer = setInterval") && js.contains("}, 40);"),
                 "对讲应有 40ms 匀速节奏器");
         // v2.3.1 第十五轮：统计条压缩 + 可点击 + 休眠计数；筛选 chips；页脚/导航移动端
-        assertTrue(js.contains("dev.sleeping || 0"), "统计副行应包含休眠台数");
-        assertTrue(js.contains("'未处理 ' + (ev.unhandled == null ? 0 : ev.unhandled) + ' 条'"),
+        String dashboard = resource("dashboard.js");
+        assertTrue(dashboard.contains("dev.sleeping || 0"), "统计副行应包含休眠台数");
+        assertTrue(dashboard.contains("dev.recordingFaults"));
+        assertTrue(dashboard.contains("'未处理 ' + (ev.unhandled == null ? 0 : ev.unhandled) + ' 条'"),
                 "事件卡副行应显示未处理数");
         assertTrue(html.contains("data-goto=\"cameras\"") && html.contains("data-goto=\"events\"")
                         && html.contains("data-goto=\"playback\""),

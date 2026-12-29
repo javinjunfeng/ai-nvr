@@ -1,6 +1,7 @@
 package com.ainvr.web.api;
 
 import com.ainvr.model.CameraDevice;
+import com.ainvr.input.ExternalInputs;
 import com.ainvr.rtsp.RtspServer;
 import com.ainvr.store.HostResolver;
 import com.ainvr.web.config.NvrProperties;
@@ -87,7 +88,9 @@ public class DeviceController {
         m.put("name", c.name());
         m.put("model", c.model());
         // 显示实际可用于连接的 IP：云端 localip 有效用云端，云端为 0.0.0.0 时回退历史可用 IP
-        String effectiveIp = hostResolver.resolve(c);
+        boolean external = ExternalInputs.isExternal(c.did());
+        m.put("external", external);
+        String effectiveIp = external ? c.localIp() : hostResolver.resolve(c);
         m.put("localIp", effectiveIp != null ? effectiveIp : c.localIp());
         m.put("online", c.online());
         // v2.3.1 局域网 CS2 可达性（DeviceProbe 30s 一轮）：米家云 isOnline 只是云端心跳，
@@ -101,8 +104,9 @@ public class DeviceController {
         // 探测自证：非 null 表示最近一次属性读取失败（-4006=固件不支持该属性），前端可展示
         m.put("sleepProbeFail", sleepService.probeFailCode(c.did()));
         m.put("recording", recordingService.isRecording(c.did()));
+        m.put("recordingHealth", recordingService.health(c.did()));
         m.put("previewing", hlsService.isPreviewing(c.did()));
-        String rtspUrl = "rtsp://" + host + ":" + rtspServer.getPort() + "/" + c.did();
+        String rtspUrl = "rtsp://" + host + ":" + rtspServer.getPort() + "/" + c.did().replace("#", "%23");
         // v1.2.22：令牌运行时可在设置页更换，从 RtspServer 取当前值（回落配置文件）
         String tok = rtspServer.getToken() != null ? rtspServer.getToken() : props.getRtspToken();
         if (tok != null && !tok.isEmpty()) {
@@ -117,6 +121,7 @@ public class DeviceController {
     /** 唤醒 / 休眠摄像头（MIoT camera_control.on 属性写操作，云端下发）。 */
     @PostMapping("/devices/{did}/sleep/{wake}")
     public Map<String, Object> setSleep(@PathVariable String did, @PathVariable boolean wake) {
+        requireMiotDevice(did);
         sleepService.setSleep(did, !wake);
         return Map.of("ok", true, "sleeping", !wake);
     }
@@ -128,6 +133,7 @@ public class DeviceController {
      */
     @GetMapping("/devices/{did}/sleep")
     public Map<String, Object> probeSleep(@PathVariable String did) {
+        requireMiotDevice(did);
         return sleepService.probeOne(did);
     }
 
@@ -137,6 +143,7 @@ public class DeviceController {
      */
     @GetMapping("/devices/{did}/miot")
     public Map<String, Object> miotProps(@PathVariable String did) {
+        requireMiotDevice(did);
         return Map.of("did", did, "props", miotProps.readAll(did));
     }
 
@@ -147,6 +154,7 @@ public class DeviceController {
     @PutMapping("/devices/{did}/miot/{key}")
     public Map<String, Object> setMiotProp(@PathVariable String did, @PathVariable String key,
                                            @RequestBody MiotPropRequest req) {
+        requireMiotDevice(did);
         if (req == null || req.value() == null) {
             throw ApiException.badRequest("缺少 value");
         }
@@ -157,7 +165,12 @@ public class DeviceController {
     /** 重启摄像头（米家 restart-device 动作，云端下发，设备约 30~60s 恢复）。 */
     @PostMapping("/devices/{did}/reboot")
     public Map<String, Object> reboot(@PathVariable String did) {
+        requireMiotDevice(did);
         miotProps.reboot(did);
         return Map.of("ok", true);
+    }
+
+    private static void requireMiotDevice(String did) {
+        if (ExternalInputs.isExternal(did)) throw ApiException.badRequest("外接视频源不支持米家设备控制");
     }
 }

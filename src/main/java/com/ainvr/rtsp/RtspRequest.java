@@ -34,7 +34,10 @@ public final class RtspRequest {
     }
 
     public int cseq() {
-        String c = header("c-seq");
+        String c = header("cseq");
+        if (c == null) {
+            c = header("c-seq");
+        }
         if (c == null) {
             return 0;
         }

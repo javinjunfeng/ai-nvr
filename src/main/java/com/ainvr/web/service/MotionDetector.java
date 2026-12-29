@@ -127,7 +127,6 @@ public class MotionDetector {
             return;
         }
         lastTickSampleMs = now;
-        events.purge(cfg.maxEvents(), cfg.retentionDays());
 
         List<CameraDevice> targets = new ArrayList<>();
         try {
@@ -171,6 +170,11 @@ public class MotionDetector {
         s.silentUntilMs = clock.millis() + cfg.silentMs();
         s.hasBaseline = false; // 由下一帧重建基准
         s.confirm = 0;
+    }
+
+    long silentUntilMs(String did) {
+        State state = states.get(did);
+        return state == null ? 0 : state.silentUntilMs;
     }
 
     /** 运行状态快照：配置、逐设备评分分布与事件统计，供误报率评估与排障。 */
@@ -457,7 +461,7 @@ public class MotionDetector {
         long baselineBits = 0;
         int confirm = 0;
         long lastEventAtMs = 0;
-        long silentUntilMs = 0;
+        volatile long silentUntilMs = 0;
         long lastSampleAtMs = 0;
         long lastMotionAtMs = 0;
         long samples = 0;

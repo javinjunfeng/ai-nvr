@@ -3,6 +3,7 @@ package com.ainvr.web.service;
 import com.ainvr.cloud.CloudMissOpener;
 import com.ainvr.hub.CameraConnector;
 import com.ainvr.hub.MissOpener;
+import com.ainvr.input.ExternalInputs;
 import com.ainvr.miss.DualLens;
 import com.ainvr.model.CameraDevice;
 import com.ainvr.store.AppSettingsStore;
@@ -23,10 +24,12 @@ public class DefaultCameraConnector implements CameraConnector {
     private final DeviceCatalog catalog;
     private final AppSettingsStore settingsStore;
     private final QualityAdvisor qualityAdvisor;
+    private final ExternalInputs inputs;
 
     public DefaultCameraConnector(SessionStore sessionStore, SessionHolder sessionHolder,
                                   DeviceCatalog catalog, AppSettingsStore settingsStore,
-                                  QualityAdvisor qualityAdvisor) {
+                                  QualityAdvisor qualityAdvisor, ExternalInputs inputs) {
+        this.inputs = inputs;
         this.sessionStore = sessionStore;
         this.sessionHolder = sessionHolder;
         this.catalog = catalog;
@@ -41,6 +44,13 @@ public class DefaultCameraConnector implements CameraConnector {
 
     @Override
     public MissOpener openerFor(CameraDevice device) {
+        if (ExternalInputs.isExternal(device.did())) {
+            MissOpener external = inputs.openerFor(device);
+            return () -> {
+                sessionHolder.require();
+                return external.open();
+            };
+        }
         // 双摄第二镜头：虚拟 DID 后缀 #2 → VideoStart 用 videoquality2 载荷取第二镜头
         String baseDid = DualLens.baseDid(device.did());
         String channel = DualLens.isSecondary(device.did()) ? "2" : "";

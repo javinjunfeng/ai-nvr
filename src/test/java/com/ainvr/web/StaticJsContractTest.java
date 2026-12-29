@@ -33,9 +33,9 @@ class StaticJsContractTest {
 
     private static final Path STATIC = Path.of("src/main/resources/static");
     private static final List<String> JS_FILES = List.of(
-            "app.js", "share.js", "watchdog.js");
+            "api.js", "format.js", "dashboard.js", "presence.js", "app.js", "share.js", "watchdog.js");
     /** script 标签引入的全局（vendor/hls.min.js、watchdog.js），TS2304 白名单。 */
-    private static final List<String> SCRIPT_GLOBALS = List.of("Hls", "Watchdog");
+    private static final List<String> SCRIPT_GLOBALS = List.of("Hls", "Watchdog", "MP4Box");
 
     private static boolean hasCommand(String... cmd) {
         try {
@@ -71,7 +71,9 @@ class StaticJsContractTest {
         List<String> tsc = tscCommand();
         Assumptions.assumeTrue(tsc != null,
                 "tsc 不可用（npm i -g typescript 后可启用解析级检查），仅执行语法层");
-        String out = run(tsc.toArray(new String[0]));
+        List<String> command = new ArrayList<>(tsc);
+        JS_FILES.forEach(file -> command.add(STATIC.resolve(file).toString()));
+        String out = run(command.toArray(new String[0]));
         List<String> unresolved = new ArrayList<>();
         for (String line : out.split("\\R")) {
             if (!line.contains("error TS2304")) {

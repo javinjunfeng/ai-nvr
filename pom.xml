@@ -13,7 +13,7 @@
 
     <groupId>com.ainvr</groupId>
     <artifactId>ainvr</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>2.5.7</version>
     <packaging>jar</packaging>
     <name>aiNVR</name>
     <description>aiNVR：AI 增强小米摄像头 NVR（miss/mess + CS2 私有协议直连、画面变动侦测与本地 AI 事件、Web 控制台），基于 i-nvr by IndSvr 以 GPL-2.0 二次开发</description>
@@ -95,7 +95,7 @@
         </dependency>
 
         <!-- 进程内 FFmpeg（MP4 录像流拷贝 / HLS 切片）。平台 native 由下方 profiles 提供：
-             默认构建 Windows + Linux x86_64 双平台（本地调试能力不变），
+             默认构建 Windows / Linux x86_64 和 macOS ARM64，
              -Pfnos 只打 Linux x86_64 供 fpk 使用。JavaCPP 按 os.name/os.arch 自动选库，
              无需在目标系统安装 ffmpeg。如需 ARM 服务器，再追加 classifier=linux-arm64 即可。 -->
         <dependency>
@@ -190,8 +190,7 @@
     </build>
 
     <!-- ===== 平台原生库分发 =====
-         desktop（默认）：Windows + Linux x86_64 双平台，保持历史 fat jar 能力，
-                          本地 Windows / macOS 可直接 java -jar 调试。
+         desktop（默认）：Windows / Linux x86_64 和 macOS ARM64。
          fnos（mvn package -Pfnos）：只含 Linux x86_64，产物 target/ainvr-fnos.jar。
          fnOS 运行在 Linux x86_64，Windows 的 .dll 永远不会被 JavaCPP 加载；
          去掉后 fat jar 小 23 MiB，且 requiresUnpack 启动时少解压一个 23 MiB 的

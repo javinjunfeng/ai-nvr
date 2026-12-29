@@ -66,7 +66,7 @@ public final class CameraStream {
 
     private volatile boolean running;
     private Thread upstreamThread;
-    private volatile MissClient current;
+    private volatile MediaSession current;
     private volatile int generation;
 
     /** 退避等待锁：设备重新上线 / 清晰度变更时可立即打断长达 5 分钟的熔断等待。 */
@@ -196,9 +196,9 @@ public final class CameraStream {
                 if (upstreamThread != null) {
                     upstreamThread.interrupt();
                 }
-                MissClient c = current;
+                MediaSession session = current;
                 current = null;
-                closeQuietly(c);
+                stopReading(session);
             }
         }
         if (needStop && toJoin != null) {
@@ -229,9 +229,9 @@ public final class CameraStream {
                 if (upstreamThread != null) {
                     upstreamThread.interrupt();
                 }
-                MissClient c = current;
+                MediaSession session = current;
                 current = null;
-                closeQuietly(c);
+                stopReading(session);
             }
         }
         for (Subscription s : closing) {
@@ -279,13 +279,13 @@ public final class CameraStream {
                 continue;
             }
             sleepHoldLogged = false;
-            MissClient client = null;
+            MediaSession client = null;
             int gen = 0;
             boolean gotFrame = false;
             // v2.3.1 第三十一轮：建连/首帧耗时观测——预览慢的量化依据（P2P 建连慢 or 摄像头出流慢）
             long openStartMs = System.currentTimeMillis();
             try {
-                log.info("[{}] 正在建立上游取流连接（重新协商+CS2+MISS+VideoStart）...", did);
+                log.info("[{}] 正在建立上游取流连接...", did);
                 client = opener.open();
                 long openMs = System.currentTimeMillis() - openStartMs;
                 current = client;
@@ -429,11 +429,7 @@ public final class CameraStream {
             backoffLock.notifyAll();
         }
         if (forceReconnect) {
-            MissClient c = current;
-            if (c != null) {
-                // 断开会让 readPacket 抛错，取流线程随即走「立即重连」分支
-                closeQuietly(c);
-            }
+            stopReading(current);
         }
     }
 
@@ -443,12 +439,11 @@ public final class CameraStream {
      * @return false 表示当前没有可用会话，调用方应提示先打开预览
      */
     public MotorResult motor(String direction, int speed, String mode) {
-        MissClient c = current;
-        if (c == null || !healthy) {
+        if (!(current instanceof MissClient client) || !healthy) {
             return MotorResult.noSession(mode);
         }
         try {
-            String reply = c.motor(direction, speed, mode);
+            String reply = client.motor(direction, speed, mode);
             return new MotorResult(true, reply, mode);
         } catch (Exception e) {
             log.warn("[{}] 云台命令发送失败（{}）：{}", did, direction, e.toString());
@@ -458,11 +453,10 @@ public final class CameraStream {
 
     /** 云台命令/应答的异步快照；当前会话不存在时返回空快照。 */
     public MotorReply motorReply() {
-        MissClient c = current;
-        if (c == null) {
+        if (!(current instanceof MissClient client)) {
             return MotorReply.none();
         }
-        return new MotorReply(c.motorReply(), c.motorReplyAt(), c.motorCommandAt());
+        return new MotorReply(client.motorReply(), client.motorReplyAt(), client.motorCommandAt());
     }
 
     // ===================== 对讲喊话（SpeakerStart 0x106 / 音频上行 / SpeakerStop 0x108） =====================
@@ -479,13 +473,12 @@ public final class CameraStream {
      * 设备应答 0x107 由命令排空线程异步记录，调用方可延迟后通过 {@link #speakerReply()} 读取。
      */
     public SpeakerSession speakerStart() {
-        MissClient c = current;
-        if (c == null || !healthy) {
+        if (!(current instanceof MissClient client) || !healthy) {
             return null;
         }
         try {
-            c.startSpeaker();
-            return new SpeakerSession(c, MissCommands.speakerCodecFor(model, did),
+            client.startSpeaker();
+            return new SpeakerSession(client, MissCommands.speakerCodecFor(model, did),
                     MissCommands.speakerLinearPcm(model, did));
         } catch (Exception e) {
             log.warn("[{}] 对讲开启失败（0x106 发送异常）：{}", did, e.toString());
@@ -521,11 +514,10 @@ public final class CameraStream {
     }
 
     public SpeakerReply speakerReply() {
-        MissClient c = current;
-        if (c == null) {
+        if (!(current instanceof MissClient client)) {
             return SpeakerReply.none();
         }
-        return new SpeakerReply(c.lastSpeakerReply(), c.lastSpeakerReplyAt(), c.lastSpeakerCommandAt());
+        return new SpeakerReply(client.lastSpeakerReply(), client.lastSpeakerReplyAt(), client.lastSpeakerCommandAt());
     }
 
     /** 当前上游是否可用（有订阅者且已收到媒体包）。 */
@@ -583,12 +575,22 @@ public final class CameraStream {
         preRoll.offer(generation, p, false);
     }
 
-    private static void closeQuietly(MissClient c) {
-        if (c == null) {
+    private static void stopReading(MediaSession session) {
+        if (session != null) {
+            try {
+                session.requestStop();
+            } catch (Exception error) {
+                log.debug("中断上游取流异常：{}", error.toString());
+            }
+        }
+    }
+
+    private static void closeQuietly(MediaSession session) {
+        if (session == null) {
             return;
         }
         try {
-            c.close();
+            session.close();
         } catch (Exception e) {
             log.debug("关闭上游连接异常（忽略）：{}", e.toString());
         }

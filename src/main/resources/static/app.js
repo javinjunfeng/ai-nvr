@@ -84,151 +84,10 @@
         setTimeout(function () { el.remove(); }, 2800);
     }
 
-    function isGatePath(p) {
-        return p.indexOf('api/access') === 0 || p.indexOf('api/login') === 0;
-    }
-
-    /* ---------- 门禁令牌（不依赖 Cookie，兼容跨站 iframe） ---------- */
-    var TOKEN_KEY = 'ainvr_access_token';
-    function getToken() {
-        try {
-            var v = localStorage.getItem(TOKEN_KEY);
-            if (v) { return v; }
-        } catch (e) { /* 落到内存兜底 */ }
-        return state.memToken || '';
-    }
-    function setToken(t) {
-        state.memToken = t || '';
-        try {
-            if (t) { localStorage.setItem(TOKEN_KEY, t); }
-            else { localStorage.removeItem(TOKEN_KEY); }
-        } catch (e) { /* 存储被禁用时仅用内存兜底 */ }
-    }
-
-    /* v1.2.16「记住解锁」：服务端令牌会话只在内存，进程重启 / 会话过期 / WebView 重新加载
-       都会掉解锁态。解锁成功时保存由访问密码派生的长期凭证，页面重新探测到未解锁时静默恢复，
-       避免预览页按返回后又要重新输入访问密码。主动「锁定」即清除，等价于用户主动退出。
-       （localStorage 与 Cookie 双通道互为兜底。） */
-    var REMEMBER_KEY = 'ainvr_access_remember';
-    function getRemember() {
-        try { var v = localStorage.getItem(REMEMBER_KEY); if (v) return v; }
-        catch (e) { /* 分区存储不可读时继续试 Cookie */ }
-        // 兜底：部分 WebView / 跨站 iframe 会重建 localStorage 分区，而同源 Cookie 仍在
-        try {
-            var m = document.cookie.match(/(?:^|;\s*)ainvr_access_remember=([^;]*)/);
-            if (m) return decodeURIComponent(m[1]);
-        } catch (e) { return ''; }
-        return '';
-    }
-    function setRemember(t) {
-        try {
-            if (t) { localStorage.setItem(REMEMBER_KEY, t); }
-            else { localStorage.removeItem(REMEMBER_KEY); }
-        } catch (e) { /* 存储被禁用时退化为每次输入密码 */ }
-        try {
-            document.cookie = REMEMBER_KEY + '=' + (t ? encodeURIComponent(t) : '')
-                + '; path=/; max-age=' + (t ? 2592000 : 0) + '; SameSite=Lax';
-        } catch (e) { /* Cookie 不可用不影响主路径 */ }
-    }
-    function clearRemember() { setRemember(''); }
-    /** 给无法加自定义头的 URL（<video> 媒体、<a download> 下载）追加令牌查询参数。 */
-    function withToken(path) {
-        var t = getToken();
-        if (!t) { return path; }
-        return path + (path.indexOf('?') >= 0 ? '&' : '?') + '__ainvr_t=' + encodeURIComponent(t);
-    }
-
-    /** 把后端返回的相对应用根的绝对 API 路径（如 /api/events/101/snapshot）拼上 fnOS 网关
-     *  context-path，生成可直用于 <img>/<video> 的完整 URL。fetch 用相对路径会自动基于当前页面
-     *  解析到 /app/{appname}/ 下；但 <img> 传入前导 / 的绝对路径会落到域名根而绕开 context-path，
-     *  故在此补齐前缀（与 snapshotApiUrl 的计算方式一致）。 */
-    function snapFullUrl(u) {
-        if (!u) return u;
-        var p = location.pathname;
-        var dir = p.substring(0, p.lastIndexOf('/') + 1);
-        return dir + (u.charAt(0) === '/' ? u.substring(1) : u);
-    }
-
-    async function api(path, opts) {
-        opts = opts || {};
-        opts.headers = Object.assign({}, opts.headers);
-        // v2.2.7 兜底：字符串 body 未显式指定 Content-Type 时自动补 application/json。
-        // 背景：saveAi（api/settings/ai）漏带头触发 415；同类遗漏从此在出口处统一兜住。
-        // 注意：FormData 等 blob 类 body 不能设（multipart 边界由浏览器生成），仅处理字符串。
-        if (typeof opts.body === 'string' && !opts.headers['Content-Type']) {
-            opts.headers['Content-Type'] = 'application/json';
-        }
-        var tk = getToken();
-        if (tk && !opts.headers['Authorization']) {
-            opts.headers['Authorization'] = 'Bearer ' + tk;
-        }
-        var res;
-        try {
-            res = await fetch(path, opts);
-        } catch (netErr) {
-            // v2.3.1 网络类失败也进错误记录（诊断报告可见）
-            noteErr('网络异常 ' + path + '：' + netErr.message);
-            throw netErr;
-        }
-        var ct = res.headers.get('content-type') || '';
-        if (ct.indexOf('application/json') >= 0) {
-            var data = await res.json();
-            if (data && typeof data === 'object' && data.token) { setToken(data.token); }
-            if (!res.ok) {
-                var msg = data.error || ('请求失败 HTTP ' + res.status);
-                var err = new Error(msg);
-                err.status = res.status;
-                err.code = data.code;
-                // 门禁失效（服务重启 / 会话过期 / 未解锁）：自动回到设置或解锁页（门禁/登录接口除外）
-                // noRelock：探测类请求（版本、运行时长、自动解锁）失败不应把用户踢回锁屏页
-                if (res.status === 401 && data.code === 'ACCESS_LOCKED' && !opts.noRelock) { scheduleGateRelock(); }
-                noteErr(path + ' → HTTP ' + res.status + ' ' + msg);
-                throw err;
-            }
-            return data;
-        }
-        if (!res.ok) {
-            if (res.status === 401 && !opts.noRelock) { scheduleGateRelock(); }
-            noteErr(path + ' → HTTP ' + res.status);
-            throw new Error('请求失败 HTTP ' + res.status);
-        }
-        return res;
-    }
-
-    function fmtSize(n) {
-        if (n == null) return '-';
-        if (n < 1024) return n + ' B';
-        if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-        if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
-        return (n / 1073741824).toFixed(2) + ' GB';
-    }
-    function escapeHtml(s) {
-        return String(s == null ? '' : s)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
-    function fmtTime(ms) {
-        var d = new Date(ms);
-        function p(x) { return String(x).padStart(2, '0'); }
-        return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
-            ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
-    }
-    function fmtDuration(sec) {
-        sec = Math.max(0, Math.floor(sec));
-        var d = Math.floor(sec / 86400);
-        var h = Math.floor((sec % 86400) / 3600);
-        var m = Math.floor((sec % 3600) / 60);
-        var s = sec % 60;
-        if (d > 0) return d + '天' + h + '时';
-        if (h > 0) return h + '时' + m + '分';
-        if (m > 0) return m + '分' + s + '秒';
-        return s + '秒';
-    }
-    function esc(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-        });
-    }
+    var { api, getToken, setToken, getRemember, setRemember, clearRemember, withToken, snapFullUrl } =
+        window.createAinvrApi(state, noteErr, scheduleGateRelock);
+    var { fmtSize, escapeHtml, fmtTime, fmtDuration, esc } = window.ainvrFormat;
+    var presence = window.createAinvrPresence(state, api, toast);
 
     /* ---------- v1.2.17 弹层历史栈（iPhone 飞牛 App / WKWebView 返回键） ----------
        飞牛 App 左上角的返回键属于宿主 WebView：只有 canGoBack=true 时才会回退网页，
@@ -685,44 +544,7 @@
         }
     }
 
-    /* ---------- v1.2.7 首页概览（/api/dashboard，30 秒刷新） ---------- */
-    function statSet(numId, subId, value, sub, cls) {
-        var n = $(numId), s = $(subId);
-        if (n) { n.textContent = value; }
-        if (s) { s.textContent = sub || ''; }
-        var card = n ? n.parentNode : null;
-        if (card && card.classList) {
-            card.classList.remove('ok', 'warn', 'danger');
-            if (cls) { card.classList.add(cls); }
-        }
-    }
-
-    async function loadDashboard() {
-        try {
-            var d = await api('api/dashboard');
-            state.lastLoads.dashboard = Date.now(); // 新鲜度标记：解锁后 30s 内复用缓存画面
-            var dev = d.devices || {}, ev = d.events || {}, rec = d.recordings || {},
-                st = d.streams || {}, mo = d.motion || {};
-            // v2.3.1 统计条压缩：休眠/离线/录像中并入摄像头副行；未处理并入事件副行
-            var devSub = (dev.online == null ? '-' : dev.online) + ' 在线 · '
-                + (dev.sleeping || 0) + ' 休眠 · ' + (dev.offline || 0) + ' 离线'
-                + (dev.recording ? ' · ' + dev.recording + ' 路录像中' : '');
-            statSet('dsDevTotal', 'dsDevSub', dev.total == null ? '-' : dev.total,
-                devSub, dev.offline ? 'warn' : 'ok');
-            statSet('dsToday', 'dsTodaySub', ev.today == null ? 0 : ev.today,
-                '未处理 ' + (ev.unhandled == null ? 0 : ev.unhandled) + ' 条',
-                ev.unhandled ? 'warn' : 'ok');
-            updateEvBadge(ev.unhandled);
-            statSet('dsRecFiles', 'dsRecSub', rec.files == null ? 0 : rec.files,
-                fmtSize(rec.bytes));
-            statSet('dsStreams', 'dsStreamsSub', st.activeUpstreams == null ? 0 : st.activeUpstreams,
-                (st.activeFrameSources || 0) + ' 路兼容帧');
-        } catch (e) {
-            // 概览失败不打断主流程（门禁失效由 api() 统一处理）
-        }
-        loadCamEvents(); // 与概览同频（30 秒）刷新卡片快照，内部有签名判重
-        refreshCardSnaps(); // v2.3.0 卡顶快照同频刷新
-    }
+    var loadDashboard = window.createAinvrDashboard(state, api, updateEvBadge, loadCamEvents, refreshCardSnaps);
 
     /** 页脚显示运行版本与已运行时长；失败静默（不影响主流程）。 */
     function loadAbout() {
@@ -774,8 +596,11 @@
                 : (s.lastFrameAgeMs / 1000).toFixed(1) + ' 秒前');
             rows += probeRow('清晰度设置', p.quality || 'auto');
             rows += probeRow('云台格式', p.ptzMode || 'direction');
-            rows += probeRow('录像 / 预览', (p.recording ? '录像中' : '未录像') + ' / '
+            rows += probeRow('录像 / 预览', recordingLabel(p) + ' / '
                 + (p.previewing ? '预览中' : '未预览'));
+            if (p.recordingHealth) {
+                rows += probeRow('最近写入', p.recordingHealth.lastWriteMs ? fmtTime(p.recordingHealth.lastWriteMs) : '尚未写入');
+            }
             rows += probeRow('运动侦测', mo.enabled ? (mo.watched ? '已启用·含本设备' : '已启用·不含本设备') : '未启用');
             rows += probeRow('重连代数', s.generation == null ? '-' : s.generation);
             if (deep) {
@@ -819,6 +644,7 @@
                     return !old || old.name !== c.name || old.model !== c.model || old.localIp !== c.localIp;
                 });
             state.devices = list;
+            if (structureChanged) presence.refreshDevices();
             renderRecFilter();
             // v2.3.1 第二十一轮：设备到达后同步刷新米家设备控制下拉——此前只在
             // 进入设置分组时填一次，手机上先开设置后到设备时显示「尚未发现摄像头」
@@ -861,7 +687,7 @@
     function refreshMiotDevSelect() {
         var sel = $('miotDevSelect');
         var prev = sel.value;
-        var mains = state.devices.filter(function (d) { return String(d.did).indexOf('#') < 0; });
+        var mains = state.devices.filter(function (d) { return !d.external && String(d.did).indexOf('#') < 0; });
         sel.innerHTML = mains.map(function (d) {
             return '<option value="' + esc(d.did) + '">' + esc(d.name) + '（' + esc(d.did) + '）</option>';
         }).join('');
@@ -959,16 +785,27 @@
     }
 
 
+    function recordingLabel(device) {
+        var health = device.recordingHealth;
+        if (!health) return device.recording ? '录像中' : '未录像';
+        if (health.state === 'retrying') return '写入失败，等待重试';
+        if (health.state === 'stalled') return '录像已停滞';
+        if (health.state === 'starting') return '等待写入';
+        return '录像中';
+    }
+
     function statusBadges(c) {
         // v2.3.1 休眠中无帧可预览/录像：快照轮询与帧源已跳过，徽标如实显示休眠
         if (c.online && c.sleeping === true) { return '<span class="badge off">休眠中</span>'; }
-        if (c.previewing) return '<span class="badge live">预览中</span>' +
-            (c.recording ? '<span class="badge rec">录像中</span>' : '');
-        if (c.recording) return '<span class="badge rec">录像中</span>';
-        return '<span class="badge off">空闲</span>';
+        var badges = c.previewing ? '<span class="badge live">预览中</span>' : '';
+        if (c.recording || c.recordingHealth) {
+            badges += '<span class="badge rec">' + recordingLabel(c) + '</span>';
+        }
+        return badges || '<span class="badge off">空闲</span>';
     }
 
     function onlineBadge(c) {
+        if (c.external) return '<span class="net" title="外部视频源可通过深度探测验证">已配置</span>';
         // v2.3.1 休眠判定以云端 MIoT camera_control.on 属性为准（MiotSleepService）：
         // 休眠中 CS2 唤醒监听仍应答 LAN_SEARCH，可达性区分不出休眠。
         // sleeping=true 显示黄色「休眠」徽标，点击直接下发唤醒。
@@ -1012,7 +849,7 @@
     function cardHtml(c) {
         var offlineDis = c.online ? '' : ' disabled title="设备离线，暂不可用"';
         // 录像中的“停止录像”始终可用（本地操作）；离线时仅禁用“开始录像”。
-        var recBtn = c.recording
+        var recBtn = c.recording || c.recordingHealth
             ? '<button class="btn rec-on" data-act="recstop" data-did="' + esc(c.did) + '">停止录像</button>'
             : '<button class="btn" data-act="recstart" data-did="' + esc(c.did) + '"' + offlineDis + '>开始录像</button>';
         // v2.3.1 米家式休眠交互：休眠中卡顶快照区整体变为「点击唤醒」入口，
@@ -1053,7 +890,7 @@
             recBtn +
             // v2.3.1 休眠/唤醒常驻切换：在线显示「休眠」，休眠中显示「唤醒」
             //（徽标点击同样可唤醒）；副镜头（did 含 #）跟随主镜头不单独下发
-            (c.online && String(c.did).indexOf('#') < 0
+            (!c.external && c.online && String(c.did).indexOf('#') < 0
                 ? '<button class="btn soft" data-act="' + (sleeping ? 'wake' : 'sleep') + '" data-did="' + esc(c.did)
                     + '" title="' + (sleeping ? '唤醒摄像头（米家同款，云端下发）' : '让摄像头进入休眠（米家同款，云端下发）') + '">'
                     + (sleeping ? '唤醒' : '休眠') + '</button>' : '') +
@@ -1416,11 +1253,12 @@
             applyOnline(card, c);
             var btn = card.querySelector('button[data-act="recstart"],button[data-act="recstop"]');
             if (btn) {
-                btn.setAttribute('data-act', c.recording ? 'recstop' : 'recstart');
-                btn.textContent = c.recording ? '停止录像' : '开始录像';
-                btn.className = c.recording ? 'btn rec-on' : 'btn';
-                btn.disabled = c.recording ? false : !c.online;
-                btn.title = (!c.recording && !c.online) ? '设备离线，暂不可用' : '';
+                var subscribed = c.recording || c.recordingHealth;
+                btn.setAttribute('data-act', subscribed ? 'recstop' : 'recstart');
+                btn.textContent = subscribed ? '停止录像' : '开始录像';
+                btn.className = subscribed ? 'btn rec-on' : 'btn';
+                btn.disabled = !subscribed && !c.online;
+                btn.title = btn.disabled ? '设备离线，暂不可用' : '';
             }
         });
     }
@@ -2539,6 +2377,7 @@
             loadApiKey();
             // v1.2.8 运动侦测与自动录像（独立接口，失败不阻塞其余设置项）
             loadMotionSettings();
+            presence.load();
             // v2.4.0 事件独立成片配置（独立接口）
             loadClipSettings();
             // v2.5.0 家庭成员人脸识别配置（独立接口）
@@ -5102,7 +4941,10 @@
         $('previewModal').hidden = false;
         $('previewHint').hidden = true;
         $('previewLoading').hidden = false;
-        loadPreviewControls(did);
+        $('ptzPad').closest('.ptz-console').hidden = !!c.external;
+        $('fsPtz').hidden = !!c.external;
+        $('btnTalkFs').hidden = !!c.external;
+        if (!c.external) loadPreviewControls(did);
         var video = $('previewVideo');
         video.hidden = false;
         video.style.visibility = 'visible';
@@ -5974,8 +5816,12 @@
         var thumb = e.snapshotUrl
             ? '<img class="ev-thumb" src="' + esc(withToken(snapFullUrl(e.snapshotUrl))) + '" alt="事件快照" data-evact="snapshot" data-evid="' + e.id + '">'
             : '<div class="ev-nothumb">无快照</div>';
-        var score = (e.score != null && e.score > 0)
-            ? ' · 变化 ' + Number(e.score).toFixed(2) : '';
+        var presenceEvent = e.type === 'stationary' || e.type === 'loitering';
+        var score = '';
+        if (e.score > 0) {
+            score = presenceEvent ? ' · 置信度 ' + Math.round(e.score * 100) + '%'
+                : ' · 变化 ' + Number(e.score).toFixed(2);
+        }
         var clipMeta = (e.clipStatus === 'READY')
             ? ' · 片段 ' + Math.max(1, Math.round((e.clipDurationMs || 0) / 1000)) + 's' : '';
         var idTags = '';
@@ -6012,7 +5858,7 @@
                     '<button class="btn tiny soft" data-evact="replay" data-evid="' + e.id + '">看回放</button>' +
                     evClipActions(e) +
                     '<button class="btn tiny soft" data-evact="export" data-evid="' + e.id + '" title="导出事件前后约 35 秒的单个连续视频">导出视频</button>' +
-                    (e.type === 'person' || e.type === 'vehicle' || e.type === 'pet'
+                    (presenceEvent || e.type === 'person' || e.type === 'vehicle' || e.type === 'pet'
                         ? '<button class="btn tiny soft" data-evact="archive" data-evid="' + e.id + '">打开归档</button>' : '') +
                     '<button class="btn tiny soft" data-evact="handled" data-evid="' + e.id +
                         '" data-evval="' + (e.handled ? 'false' : 'true') + '">' +
@@ -6027,7 +5873,7 @@
         var box = $('evList');
         renderEvChips();
         if (!state.evRows.length) {
-            box.innerHTML = '<div class="ev-empty">暂无事件。请先在「设置 → 运动侦测与自动录像」启用侦测。</div>';
+            box.innerHTML = '<div class="ev-empty">暂无匹配事件。可调整筛选条件，或在设置中启用运动侦测、静止人员或长时间滞留检测。</div>';
             updateEvBatchUi();
             return;
         }
@@ -6543,7 +6389,7 @@
             await refreshRoiDeviceOptions();
             $('setMotionHint').textContent = m.enabled
                 ? '当前已启用运动侦测' + (m.autoRecord ? '与自动录像' : '') + '，参数保存后立即生效，无需重启。'
-                : '当前未启用，不会产生事件，也不会自动录像。';
+                : '当前未启用运动侦测，不会因画面变动自动录像。';
         } catch (e) {
             $('setMotionHint').textContent = '读取运动侦测设置失败：' + e.message;
         }
@@ -8535,6 +8381,7 @@
                 // 重试一次，服务端按需 0 拷贝转封装 hvc1 后重放；转换结果会缓存。
                 el.addEventListener('error', function () {
                     if (!el.src) return;
+                    var pb = state.pb;
                     var code = el.error ? el.error.code : 0;
                     reportClientDiag('pb_error', 'code=' + code + ' seg=' + (el.dataset.srcName || '?'));
                     // v2.3.1 第三十五轮：录制中的未封段是半成品 fMP4，手机 WebView 加载必报

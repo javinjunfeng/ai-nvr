@@ -207,6 +207,23 @@ class NotifyServiceTest {
     }
 
     @Test
+    void presenceNotificationsRespectExplicitOptIn() {
+        String hook = "http://127.0.0.1:" + http.getAddress().getPort() + "/hook";
+        cfg(new NotificationSettings(true, NotificationSettings.DEFAULTS.types(), hook, "",
+                false, "", 465, true, "", "", "", ""));
+        service.register();
+        ev("stationary");
+        ev("loitering");
+        assertEquals(0, hookHits.get());
+        cfg(new NotificationSettings(true, List.of("loitering"), hook, "",
+                false, "", 465, true, "", "", "", ""));
+        ev("stationary");
+        ev("loitering");
+        assertEquals(1, hookHits.get());
+        assertTrue(new String(hookBodies.element(), StandardCharsets.UTF_8).contains("loitering"));
+    }
+
+    @Test
     void quietWindowSuppressedEventNeverHitsWebhook() {
         NotificationSettings c = new NotificationSettings(true, List.of(), 0, 1439,
                 "http://127.0.0.1:" + http.getAddress().getPort() + "/hook", "",

@@ -15,7 +15,7 @@ import jakarta.annotation.PreDestroy;
 import javax.imageio.ImageIO;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferByte;
+import java.awt.image.DataBufferInt;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,14 +24,14 @@ import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -47,8 +47,7 @@ import java.util.concurrent.TimeUnit;
  * 不阻塞事件写入，也绝不抛异常出监听器。运动事件合并（repeat）时快照会被最新帧替换，
  * 通过 {@link EventStore#addMergeListener} 重新入队分类，保证用的是合并后的最新快照。</p>
  *
- * <p>算力保护：并发分类用 {@link Semaphore} 限 1、队列积压超过 {@link #MAX_PENDING}
- * 时丢弃最旧之外的请求（AI 是尽力而为的增强，不能拖垮录像主业务）。</p>
+ * <p>单线程分类，同一事件只保留最新待分类版本，队列达到 {@link #MAX_PENDING} 时跳过新事件。</p>
  */
 @Service
 public class AiDetectService {
@@ -104,8 +103,8 @@ public class AiDetectService {
     private volatile OrtEnvironment env;
     /** 模型加载失败标志：加载失败后不再反复尝试（下次重启再试），避免每事件刷错误日志。 */
     private volatile boolean modelUnavailable;
-    private final Semaphore inflight = new Semaphore(1);
-    private final java.util.concurrent.ThreadPoolExecutor worker;
+    private final Map<Long, Integer> pendingVersions = new HashMap<>();
+    private final ThreadPoolExecutor worker;
     private volatile boolean stopped;
 
     /* v2.1.1 模型按需下载状态（volatile 字段而非锁对象，status() 高频读取不阻塞） */
@@ -128,9 +127,8 @@ public class AiDetectService {
             t.setDaemon(true);
             return t;
         };
-        this.worker = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
-                java.util.concurrent.TimeUnit.MILLISECONDS,
-                new java.util.concurrent.LinkedBlockingQueue<>(), tf);
+        this.worker = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_PENDING), tf);
     }
 
     /** 兼容旧测试/调用：不接身份识别。 */
@@ -170,43 +168,61 @@ public class AiDetectService {
                     || e.snapshot() == null || e.snapshot().isEmpty()) {
                 return;
             }
-            if (!settingsStore.aiSettings().enabled()
-                    && !settingsStore.recognitionSettings().enabled()) {
+            if (!canClassify()) {
                 return;
             }
-            if (worker.getQueue().size() >= MAX_PENDING) {
-                log.debug("AI 队列已满，跳过事件 {}", e.id());
-                return;
+            long eventId = e.id();
+            synchronized (pendingVersions) {
+                if (pendingVersions.containsKey(eventId)) {
+                    pendingVersions.put(eventId, e.repeat());
+                    return;
+                }
+                worker.execute(() -> classifyAndRefine(eventId));
+                pendingVersions.put(eventId, e.repeat());
             }
-            worker.execute(() -> classifyAndRefine(e.id()));
         } catch (RejectedExecutionException ignore) {
-            // 关闭中的竞态，忽略
+            log.debug("AI 队列已满或已关闭，跳过事件 {}", e.id());
         } catch (RuntimeException ex) {
             log.warn("AI 分类调度失败 eventId={}: {}", e == null ? -1 : e.id(), ex.toString());
         }
     }
 
+    private boolean canClassify() {
+        return (!modelUnavailable && settingsStore.aiSettings().enabled())
+                || (faceRecognition != null && settingsStore.recognitionSettings().personRecognitionEnabled());
+    }
+
+    private boolean isCurrentMotion(long eventId, int repeat) {
+        return events.find(eventId)
+                .filter(event -> event.repeat() == repeat && "motion".equals(event.type()))
+                .isPresent();
+    }
+
     /** 工作线程：读快照 → 推理 → 精化事件类型。 */
-    void classifyAndRefine(long eventId) {
+    private void classifyAndRefine(long eventId) {
+        int repeat;
+        synchronized (pendingVersions) {
+            repeat = pendingVersions.remove(eventId);
+        }
         try {
-            if (!inflight.tryAcquire()) {
+            if (!canClassify() || !isCurrentMotion(eventId, repeat)) {
                 return;
             }
-            try {
-                byte[] jpeg = events.snapshot(eventId);
-                if (jpeg == null || jpeg.length == 0) {
-                    return;
-                }
-                List<Map<String, Object>> detections = detect(jpeg);
-                applyIdentities(jpeg, detections);
-                if (detections.isEmpty()) {
-                    return; // 没有高置信度目标，事件保持 motion
-                }
-                String best = detections.get(0).get("type") instanceof String t ? t : "other";
-                events.refine(eventId, best, detections);
+            byte[] jpeg = events.snapshot(eventId);
+            if (jpeg == null || jpeg.length == 0 || !isCurrentMotion(eventId, repeat)) {
+                return;
+            }
+            List<Map<String, Object>> detections = new ArrayList<>(detect(jpeg));
+            if (!isCurrentMotion(eventId, repeat)) {
+                return;
+            }
+            applyIdentities(jpeg, detections);
+            if (detections.isEmpty()) {
+                return;
+            }
+            String best = detections.get(0).get("type") instanceof String type ? type : "other";
+            if (events.refineIfCurrent(eventId, repeat, best, detections).isPresent()) {
                 log.info("AI 精化事件 {} -> {} ({} 个目标)", eventId, best, detections.size());
-            } finally {
-                inflight.release();
             }
         } catch (Exception ex) {
             log.warn("AI 分类失败 eventId={}: {}", eventId, ex.toString());
@@ -441,6 +457,11 @@ public class AiDetectService {
         return new View(out, img.getWidth(), img.getHeight());
     }
 
+    boolean modelReady() {
+        return !downloadInProgress && !modelUnavailable
+                && (session != null || Files.isRegularFile(dataDirModelPath()) || classpathModelAvailable());
+    }
+
     /** 服务状态（设置页展示）：enabled/minScore/模型状态/下载进度/队列长度。 */
     public Map<String, Object> status() {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -656,17 +677,14 @@ public class AiDetectService {
     /** HWC uint8 → OnnxTensor，形状 [1,h,w,3]。 */
     private static OnnxTensor toTensor(BufferedImage img) throws ai.onnxruntime.OrtException {
         int h = img.getHeight(), w = img.getWidth();
-        byte[] rgb = new byte[h * w * 3];
-        int[] pix = img.getRGB(0, 0, w, h, null, 0, w);
-        int i = 0;
-        for (int p : pix) {
-            rgb[i++] = (byte) ((p >> 16) & 0xFF);
-            rgb[i++] = (byte) ((p >> 8) & 0xFF);
-            rgb[i++] = (byte) (p & 0xFF);
+        int[] pixels = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
+        ByteBuffer buf = ByteBuffer.allocateDirect(h * w * 3).order(ByteOrder.nativeOrder());
+        for (int pixel : pixels) {
+            buf.put((byte) (pixel >> 16));
+            buf.put((byte) (pixel >> 8));
+            buf.put((byte) pixel);
         }
-        ByteBuffer buf = ByteBuffer.allocateDirect(rgb.length).order(ByteOrder.nativeOrder());
-        buf.put(rgb);
-        buf.rewind();
+        buf.flip();
         return OnnxTensor.createTensor(OrtEnvironment.getEnvironment(), buf, new long[]{1, h, w, 3},
                 ai.onnxruntime.OnnxJavaType.UINT8);
     }

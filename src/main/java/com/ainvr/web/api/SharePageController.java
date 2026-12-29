@@ -3,8 +3,8 @@ package com.ainvr.web.api;
 import com.ainvr.model.BoardSlot;
 import com.ainvr.model.CameraDevice;
 import com.ainvr.model.ShareBoard;
+import com.ainvr.rtsp.BoardRtspTickets;
 import com.ainvr.rtsp.RtspServer;
-import com.ainvr.web.config.NvrProperties;
 import com.ainvr.web.service.BoardLayouts;
 import com.ainvr.web.service.DeviceCatalog;
 import com.ainvr.web.service.ShareBoardService;
@@ -40,16 +40,16 @@ public class SharePageController {
     private final DeviceCatalog catalog;
     private final ShareEventService eventService;
     private final RtspServer rtspServer;
-    private final NvrProperties props;
+    private final BoardRtspTickets tickets;
 
     public SharePageController(ShareBoardService boards, DeviceCatalog catalog,
                                ShareEventService eventService, RtspServer rtspServer,
-                               NvrProperties props) {
+                               BoardRtspTickets tickets) {
         this.boards = boards;
         this.catalog = catalog;
         this.eventService = eventService;
         this.rtspServer = rtspServer;
-        this.props = props;
+        this.tickets = tickets;
     }
 
     @GetMapping("/share/{token}")
@@ -92,6 +92,11 @@ public class SharePageController {
             } else {
                 CameraDevice cam = catalog.find(did).orElse(null);
                 m.put("did", did);
+                String ticket = tickets.issue(b.id, token, did);
+                if (ticket == null) {
+                    return ResponseEntity.status(410).body(Map.of("error", "共享看板已失效，请刷新"));
+                }
+                m.put("rtspTicket", ticket);
                 m.put("cameraName", cam == null ? did : cam.name());
                 m.put("online", cam != null && cam.online());
                 // 相对站点根的路径，前端基于 document.baseURI 解析，兼容网关前缀
@@ -114,14 +119,11 @@ public class SharePageController {
         Map<String, Object> rtsp = new LinkedHashMap<>();
         rtsp.put("host", hostOnly(hostHeader));
         rtsp.put("port", rtspServer.getPort());
-        // 若 RTSP 下行开启了访问令牌，下发给原生大屏客户端，由其拼接到 rtsp://host:port/<did>?t=<token>
-        String tok = props.getRtspToken();
-        rtsp.put("token", (tok == null || tok.isEmpty()) ? null : tok);
         resp.put("rtsp", rtsp);
         // 看板轮询/兜底重载周期（设置页可配），供 share.js 覆盖内置默认
         resp.put("configPollSec", eventService.effectiveConfigPollSec());
         resp.put("pageReloadSec", eventService.effectivePageReloadSec());
-        return ResponseEntity.ok(resp);
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL, "no-store").body(resp);
     }
 
     /**

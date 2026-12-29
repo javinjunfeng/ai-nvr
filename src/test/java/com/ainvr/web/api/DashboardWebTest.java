@@ -60,7 +60,8 @@ class DashboardWebTest {
         Mockito.when(catalog.all()).thenReturn(List.of(
                 new CameraDevice("d1", "客厅", "model.a", "mac1", "192.168.1.10", true),
                 new CameraDevice("d2", "门口", "model.b", "mac2", "192.168.1.11", false)));
-        Mockito.when(recordings.isRecording("d1")).thenReturn(true);
+        Mockito.when(recordings.health("d1")).thenReturn(new com.ainvr.record.RecordingSink.Health("writing", 1000, 0));
+        Mockito.when(recordings.health("d2")).thenReturn(new com.ainvr.record.RecordingSink.Health("retrying", 0, 2000));
         Mockito.when(hls.isPreviewing("d1")).thenReturn(true);
         Mockito.when(sleep.sleeping("d1")).thenReturn(true);   // 门口 d2 离线、客厅 d1 休眠
         Mockito.when(settings.motion()).thenReturn(MotionSettings.DEFAULTS);
@@ -84,6 +85,7 @@ class DashboardWebTest {
                 .andExpect(jsonPath("$.devices.online").value(1))
                 .andExpect(jsonPath("$.devices.offline").value(1))
                 .andExpect(jsonPath("$.devices.recording").value(1))
+                .andExpect(jsonPath("$.devices.recordingFaults").value(1))
                 .andExpect(jsonPath("$.devices.previewing").value(1))
                 .andExpect(jsonPath("$.devices.sleeping").value(1))
                 .andExpect(jsonPath("$.streams.activeUpstreams").value(2))
@@ -103,7 +105,7 @@ class DashboardWebTest {
     void singleSourceFailureDoesNotBreakWholeDashboard() throws Exception {
         Mockito.when(recordings.list(isNull())).thenThrow(new IOException("目录暂不可读"));
         Mockito.when(events.stats()).thenThrow(new RuntimeException("索引未就绪"));
-        Mockito.when(recordings.isRecording("d1")).thenThrow(new RuntimeException("状态异常"));
+        Mockito.when(recordings.health("d1")).thenThrow(new RuntimeException("状态异常"));
         Mockito.when(sleep.sleeping(Mockito.anyString())).thenThrow(new RuntimeException("探测异常"));
 
         mvc.perform(get("/api/dashboard"))

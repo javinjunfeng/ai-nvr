@@ -44,6 +44,7 @@ public class EventClipService {
 
     /** 支持自动成片的事件类型（offline/reconnect/alarm 无画面，不生成）。 */
     private static final Set<String> CLIP_TYPES = Set.of("motion", "person", "vehicle", "pet", "other");
+    private static final Set<String> PRESENCE_TYPES = Set.of("stationary", "loitering");
 
     private final EventStore events;
     private final ClipStore clips;
@@ -99,7 +100,7 @@ public class EventClipService {
     /** 事件变化回调：新增 / 合并 / AI 精化。只做入队与轻量登记，不阻塞事件写锁。 */
     void onEventChanged(AlarmEvent event) {
         try {
-            if (event == null || !CLIP_TYPES.contains(event.type())) {
+            if (event == null || !supportsClip(event)) {
                 return;
             }
             ClipSettings cfg = settingsStore.clipSettings();
@@ -107,7 +108,7 @@ public class EventClipService {
                 return;
             }
             // 仅当存在/预期存在录像时才自动生成，避免未开自动录像时给每个事件留下失败记录
-            if (!settingsStore.motion().autoRecord()
+            if ((PRESENCE_TYPES.contains(event.type()) || !settingsStore.motion().autoRecord())
                     && !recordings.isRecording(event.did())
                     && !recordings.isPersistentRecording(event.did())) {
                 return;
@@ -143,6 +144,10 @@ public class EventClipService {
         }
     }
 
+    private static boolean supportsClip(AlarmEvent event) {
+        return CLIP_TYPES.contains(event.type()) || PRESENCE_TYPES.contains(event.type());
+    }
+
     void onEventDeleted(long eventId) {
         try {
             clips.remove(eventId);
@@ -162,7 +167,7 @@ public class EventClipService {
         }
         AlarmEvent event = events.find(eventId)
                 .orElseThrow(() -> ApiException.notFound("事件不存在：id=" + eventId));
-        if (!CLIP_TYPES.contains(event.type())) {
+        if (!supportsClip(event)) {
             throw ApiException.badRequest("该事件类型没有可用录像，无法生成片段");
         }
         ClipRecord old = clips.get(eventId).orElse(null);

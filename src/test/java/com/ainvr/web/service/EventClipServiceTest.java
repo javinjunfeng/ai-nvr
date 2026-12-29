@@ -132,6 +132,20 @@ class EventClipServiceTest {
     }
 
     @Test
+    void presenceClipsOnlyQueueWhenRecordingIsAvailable() {
+        settings.saveMotion(new com.ainvr.store.MotionSettings(true, 0.12, 2, 30, 2, 8,
+                30, 2000, List.of(), true, 20));
+        service.start();
+        var stationary = events.add("d1", "客厅", "stationary", "info", "静止", 0.9, null, List.of());
+        assertTrue(clips.get(stationary.id()).isEmpty());
+        Mockito.when(recordings.isRecording("d1")).thenReturn(true);
+        var loitering = events.add("d1", "客厅", "loitering", "warning", "滞留", 0.9, null, List.of());
+        assertTrue(clips.get(loitering.id()).isPresent());
+        assertEquals("QUEUED", service.requestClip(stationary.id(), 5, 15, false).get("status"));
+        Mockito.verify(recordings, Mockito.never()).start(Mockito.anyString(), any());
+    }
+
+    @Test
     void disabledSettingSkipsAutoEnqueueAndRejectsManualRequest() {
         settings.saveClipSettings(new ClipSettings(false, true, 15, 30, 2048));
         service.onEventChanged(events.find(eventId).orElseThrow());

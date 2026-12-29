@@ -10,8 +10,8 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
  *
  * <p>启动后同时提供：
  * <ul>
- *   <li>HTTP Web 控制台 + REST API（默认 8080）：登录/设备/预览/录像全流程；</li>
- *   <li>内嵌 RTSP 下行服务（默认 8554）：{@code rtsp://主机:8554/<did>}。</li>
+ *   <li>HTTP Web 控制台 + REST API（默认 9080）：登录/设备/预览/录像全流程；</li>
+ *   <li>内嵌 RTSP 下行服务（默认 9554）：{@code rtsp://主机:9554/<did>}。</li>
  * </ul>
  * RTSP、网页 HLS 预览、MP4 录像三类下行共享同一个 {@code StreamHub} 单例，
  * 同一摄像头无论被多少消费者使用都只占一条小米 CS2 上游连接。

@@ -64,13 +64,16 @@ public class DashboardController {
         List<CameraDevice> devices = safe(() -> catalog.all(), List.of());
         int online = 0;
         int recording = 0;
+        int recordingFaults = 0;
         int previewing = 0;
         for (CameraDevice d : devices) {
             if (d.online()) {
                 online++;
             }
-            if (safe(() -> recordings.isRecording(d.did()), false)) {
-                recording++;
+            var health = safe(() -> recordings.health(d.did()), null);
+            if (health != null) {
+                if (!health.healthy()) recordingFaults++;
+                if (health.state().equals("writing")) recording++;
             }
             if (safe(() -> hls.isPreviewing(d.did()), false)) {
                 previewing++;
@@ -81,6 +84,7 @@ public class DashboardController {
         dev.put("online", online);
         dev.put("offline", devices.size() - online);
         dev.put("recording", recording);
+        dev.put("recordingFaults", recordingFaults);
         dev.put("previewing", previewing);
         // v2.3.1：休眠中的台数（米家云 isOnline 对休眠设备仍报在线，单独给前端展示）
         dev.put("sleeping", countSleeping(devices, did -> sleepService.sleeping(did)));

@@ -2,6 +2,7 @@ package com.ainvr.web.service;
 
 import com.ainvr.store.AppSettingsStore;
 import com.ainvr.web.config.NvrProperties;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,6 +15,8 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,6 +55,11 @@ class RecordingIndexTest {
         Mockito.when(settings.recordingDir()).thenReturn(dir.toString());
         service = new RecordingService(props, null, null, null, settings);
         awaitIndex(service);
+    }
+
+    @AfterEach
+    void shutdown() {
+        service.stopAll();
     }
 
     /** 第三十三轮：构造器改为异步建索引，测试须等待首次构建完成再断言。 */
@@ -141,6 +149,7 @@ class RecordingIndexTest {
                 svc.resolveFile(nestedName).getCanonicalFile());
         svc.delete(nestedName);
         assertFalse(Files.exists(cameraDay.resolve(nestedName)));
+        svc.stopAll();
     }
 
     @Test
@@ -150,16 +159,71 @@ class RecordingIndexTest {
         Files.createDirectories(dir2);
         String name = "rec-1149849923-001-20261112-090000.mp4";
         Files.write(dir2.resolve(name), "D".getBytes(StandardCharsets.UTF_8));
-        // 切目录走 updateRecordingDir 的公开校验较重，这里直接验证 resolveInitialRootDir 之外的
-        // 行为：新目录里 list 必须看到新文件（通过 mtime 失效机制）
-        NvrProperties props = new NvrProperties();
-        props.setRecordingDir(dir2.toString());
-        AppSettingsStore settings = Mockito.mock(AppSettingsStore.class);
-        Mockito.when(settings.recordingDir()).thenReturn(dir2.toString());
-        RecordingService svc2 = new RecordingService(props, null, null, null, settings);
-        awaitIndex(svc2);
-        List<Map<String, Object>> out = svc2.list(null);
+        assertEquals(1L, service.updateRecordingDir(dir2.toString()).get("recordingCount"));
+        List<Map<String, Object>> out = service.list(null);
         assertEquals(1, out.size());
         assertEquals(name, out.get(0).get("name"));
+        assertEquals(dir2.resolve(name).toRealPath(), service.resolveFile(name).toPath().toRealPath());
+        assertTrue(service.list("1072813513").isEmpty());
+        assertTrue(Files.exists(dir.resolve(A)));
+    }
+
+    @Test
+    void refreshPublishesWholeSnapshotsAndUpdatedSizes() throws Exception {
+        RecordingIndex index = new RecordingIndex(dir.toFile());
+        index.refresh();
+        assertEquals(7L, index.list("1058566341", Set.of()).get(0).get("size"));
+        Files.writeString(dir.resolve(C), "updated!");
+        CompletableFuture<Void> refreshing = CompletableFuture.runAsync(() -> {
+            for (int pass = 0; pass < 40; pass++) {
+                index.refresh();
+            }
+        });
+        for (int pass = 0; pass < 100; pass++) {
+            assertEquals(Set.of(A, B, C), index.snapshot(false).keySet());
+        }
+        refreshing.get(5, TimeUnit.SECONDS);
+        assertEquals(8L, index.list("1058566341", Set.of()).get(0).get("size"));
+    }
+
+    @Test
+    void segmentCallbacksInvalidateListAndLeavePriorSnapshotsIntact() {
+        RecordingIndex index = new RecordingIndex(dir.toFile());
+        index.refresh();
+        var before = index.snapshot(false);
+        assertEquals(7L, index.list("1058566341", Set.of()).get(0).get("size"));
+        index.onSegmentClose(C, dir.resolve(C).toFile(), 21L, 100L);
+        assertEquals(21L, index.list("1058566341", Set.of()).get(0).get("size"));
+        assertEquals(7L, before.get(C).size());
+    }
+
+    @Test
+    void directorySwitchStopsCleanupAlreadyScanningOldRoot() throws Exception {
+        setMtime(A, 0);
+        RecordingIndex index = new RecordingIndex(dir.toFile());
+        RecordingRetention retention = new RecordingRetention(index, () -> {
+            index.retire();
+            return Set.of();
+        });
+        assertEquals(0, retention.expired(1));
+        assertEquals(0, retention.overLimit(1));
+        assertTrue(Files.exists(dir.resolve(A)));
+    }
+
+    @Test
+    void nestedCleanupInvalidatesListWithoutRootTimestampChange() throws Exception {
+        Path nested = Files.createDirectories(dir.resolve("客厅").resolve("2026-11-11"));
+        Path expired = Files.writeString(nested.resolve("rec-d1-001-20261111-080000.mp4"), "old");
+        Path excess = Files.writeString(nested.resolve("rec-d1-002-20261111-080200.mp4"), "new");
+        Files.setLastModifiedTime(expired, FileTime.fromMillis(100));
+        Files.setLastModifiedTime(excess, FileTime.fromMillis(System.currentTimeMillis() - 60_000));
+        RecordingIndex index = new RecordingIndex(dir.toFile());
+        index.refresh();
+        RecordingRetention retention = new RecordingRetention(index, Set::of);
+        assertEquals(2, index.list("d1", Set.of()).size());
+        assertEquals(1, retention.expired(7));
+        assertEquals(1, index.list("d1", Set.of()).size());
+        assertEquals(1, retention.overLimit(18));
+        assertTrue(index.list("d1", Set.of()).isEmpty());
     }
 }

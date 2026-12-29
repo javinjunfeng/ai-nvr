@@ -2,6 +2,7 @@ package com.ainvr.miss;
 
 import com.ainvr.crypto.ChaCha20Cipher;
 import com.ainvr.crypto.X25519Keys;
+import com.ainvr.hub.MediaSession;
 import com.ainvr.model.P2pConnectParams;
 import com.ainvr.p2p.cs2.Cs2Connection;
 import com.ainvr.p2p.cs2.Cs2Dialer;
@@ -18,7 +19,7 @@ import java.util.Arrays;
  *
  * <p>1:1 对照 go2rtc pkg/xiaomi/miss/client.go。
  */
-public final class MissClient implements AutoCloseable {
+public final class MissClient implements MediaSession {
 
     private static final Logger log = LoggerFactory.getLogger(MissClient.class);
 

@@ -7,12 +7,16 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 可在 Web 端修改的应用设置持久化。
@@ -73,6 +77,7 @@ public class AppSettingsStore {
     private static final String KEY_AI_RECOGNITION = "aiRecognition";
     /** v2.1.0 本地 AI 检测（子对象）：{enabled: bool, minScore: double}。 */
     private static final String KEY_AI = "ai";
+    private static final String KEY_PRESENCE = "presence";
     /** 双摄第二镜头按设备开关：{@code {did: true|false}}；未配置=按型号自动识别。 */
     private static final String KEY_DUAL_LENS = "dualLens";
     /** 摄像头显示顺序（baseDid → 序号），v2.3.1 新增。 */
@@ -83,10 +88,14 @@ public class AppSettingsStore {
     /** v2.3.1 Issue 上报令牌：{github: PAT, gitee: 私人令牌}；仅用于用户自己仓库的 issue 创建。 */
     private static final String KEY_REPORT_TOKENS = "reportTokens";
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {};
+    private static final long MAX_CACHE_AGE_NANOS = TimeUnit.MINUTES.toNanos(1);
 
     private final Path dir;
     private final Path file;
     private final ObjectMapper mapper = new ObjectMapper();
+    private BasicFileAttributes cachedAttributes;
+    private Map<String, Object> cachedSettings = Map.of();
+    private long loadedAtNanos;
 
     public AppSettingsStore() {
         this(DataDir.get());
@@ -99,27 +108,47 @@ public class AppSettingsStore {
 
     /** 读取全部设置；文件不存在或损坏时返回空映射（不阻断启动，按默认值处理）。 */
     public synchronized Map<String, Object> all() {
-        if (!Files.exists(file)) {
-            return new LinkedHashMap<>();
+        return mapper.convertValue(snapshot(), MAP_TYPE);
+    }
+
+    private synchronized Map<String, Object> snapshot() {
+        if (cachedAttributes == null && !Files.exists(file)) {
+            return Map.of();
         }
         try {
-            byte[] bytes = Files.readAllBytes(file);
-            if (bytes.length == 0) {
-                return new LinkedHashMap<>();
+            BasicFileAttributes current = Files.readAttributes(file, BasicFileAttributes.class);
+            long now = System.nanoTime();
+            if (cachedAttributes != null && now - loadedAtNanos < MAX_CACHE_AGE_NANOS
+                    && current.size() == cachedAttributes.size()
+                    && current.lastModifiedTime().equals(cachedAttributes.lastModifiedTime())
+                    && Objects.equals(current.fileKey(), cachedAttributes.fileKey())) {
+                return cachedSettings;
             }
-            Map<String, Object> m = mapper.readValue(bytes, MAP_TYPE);
-            return m == null ? new LinkedHashMap<>() : m;
-        } catch (IOException e) {
-            log.warn("设置文件读取失败，按默认设置处理：{}", e.getMessage());
-            return new LinkedHashMap<>();
+            byte[] bytes = Files.readAllBytes(file);
+            Map<String, Object> parsed = bytes.length == 0 ? Map.of() : mapper.readValue(bytes, MAP_TYPE);
+            cachedSettings = parsed == null ? Map.of() : parsed;
+            cachedAttributes = current;
+            loadedAtNanos = now;
+            return cachedSettings;
+        } catch (IOException exception) {
+            invalidateCache();
+            if (!(exception instanceof NoSuchFileException)) {
+                log.warn("设置文件读取失败，按默认设置处理：{}", exception.getMessage());
+            }
+            return Map.of();
         }
+    }
+
+    private void invalidateCache() {
+        cachedAttributes = null;
+        cachedSettings = Map.of();
     }
 
     // ===================== 录像相关 =====================
 
     /** 已持久化的自定义录像目录（绝对路径）；未设置 / 为空时返回 null（沿用配置文件默认值）。 */
     public String recordingDir() {
-        Object v = all().get(KEY_RECORDING_DIR);
+        Object v = snapshot().get(KEY_RECORDING_DIR);
         if (v == null) {
             return null;
         }
@@ -164,7 +193,7 @@ public class AppSettingsStore {
 
     /** 已持久化的 RTSP 下行访问令牌；未设置 / 空白返回 null（不鉴权）。v1.2.22。 */
     public String rtspToken() {
-        Object v = all().get(KEY_RTSP_TOKEN);
+        Object v = snapshot().get(KEY_RTSP_TOKEN);
         if (v == null) {
             return null;
         }
@@ -280,7 +309,7 @@ public class AppSettingsStore {
     /** 全部按设备档位覆盖（只读快照）。 */
     @SuppressWarnings("unchecked")
     public synchronized Map<String, String> deviceQuality() {
-        Object v = all().get(KEY_DEVICE_QUALITY);
+        Object v = snapshot().get(KEY_DEVICE_QUALITY);
         Map<String, String> out = new LinkedHashMap<>();
         if (v instanceof Map<?, ?> raw) {
             for (Map.Entry<?, ?> e : raw.entrySet()) {
@@ -323,7 +352,7 @@ public class AppSettingsStore {
      * direction 会被设备静默忽略。
      */
     public String ptzMode() {
-        Object v = all().get(KEY_PTZ_MODE);
+        Object v = snapshot().get(KEY_PTZ_MODE);
         if (v == null) {
             return "auto";
         }
@@ -351,7 +380,7 @@ public class AppSettingsStore {
      * 绝不回显令牌原文。
      */
     public String reportToken(String platform) {
-        Object v = all().get(KEY_REPORT_TOKENS);
+        Object v = snapshot().get(KEY_REPORT_TOKENS);
         if (!(v instanceof Map<?, ?> raw)) {
             return null;
         }
@@ -392,7 +421,7 @@ public class AppSettingsStore {
      * 见 {@code com.ainvr.miss.DualLens#knownDualLensModel}）。
      */
     public Boolean dualLensOverride(String did) {
-        Object v = all().get(KEY_DUAL_LENS);
+        Object v = snapshot().get(KEY_DUAL_LENS);
         if (!(v instanceof Map<?, ?> raw)) {
             return null;
         }
@@ -426,7 +455,7 @@ public class AppSettingsStore {
      * 回放下拉 / 事件分组）统一按该顺序排列，不再随云端刷新顺序漂移。
      */
     public Map<String, Integer> deviceOrder() {
-        Object v = all().get(KEY_DEVICE_ORDER);
+        Object v = snapshot().get(KEY_DEVICE_ORDER);
         Map<String, Integer> out = new LinkedHashMap<>();
         if (v instanceof Map<?, ?> raw) {
             for (Map.Entry<?, ?> e : raw.entrySet()) {
@@ -467,7 +496,7 @@ public class AppSettingsStore {
      * 目录为空视为未启用，即使 enabled 为 true 也不归档。
      */
     public Map<String, Object> snapshotArchive() {
-        Object v = all().get(KEY_SNAPSHOT_ARCHIVE);
+        Object v = snapshot().get(KEY_SNAPSHOT_ARCHIVE);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("enabled", false);
         out.put("dir", "");
@@ -495,7 +524,7 @@ public class AppSettingsStore {
 
     /** MQTT / Home Assistant 接入设置（settings.json 的 {@code mqtt} 子对象，v2.3.1 新增）。 */
     public Map<String, Object> mqtt() {
-        Object v = all().get(KEY_MQTT);
+        Object v = snapshot().get(KEY_MQTT);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("enabled", false);
         out.put("host", "");
@@ -581,7 +610,7 @@ public class AppSettingsStore {
     @SuppressWarnings("unchecked")
     public synchronized MotionSettings motion() {
         MotionSettings d = MotionSettings.DEFAULTS;
-        Object v = all().get(KEY_MOTION);
+        Object v = snapshot().get(KEY_MOTION);
         if (!(v instanceof Map<?, ?> raw)) {
             return d;
         }
@@ -639,7 +668,7 @@ public class AppSettingsStore {
     @SuppressWarnings("unchecked")
     public synchronized RecognitionSettings recognitionSettings() {
         RecognitionSettings d = RecognitionSettings.DEFAULTS;
-        Object v = all().get(KEY_AI_RECOGNITION);
+        Object v = snapshot().get(KEY_AI_RECOGNITION);
         if (!(v instanceof Map<?, ?> raw)) {
             return d;
         }
@@ -693,7 +722,7 @@ public class AppSettingsStore {
     @SuppressWarnings("unchecked")
     public synchronized ClipSettings clipSettings() {
         ClipSettings d = ClipSettings.DEFAULTS;
-        Object v = all().get(KEY_CLIP);
+        Object v = snapshot().get(KEY_CLIP);
         if (!(v instanceof Map<?, ?> raw)) {
             return d;
         }
@@ -751,7 +780,7 @@ public class AppSettingsStore {
     @SuppressWarnings("unchecked")
     public synchronized NotificationSettings notifySettings() {
         NotificationSettings d = NotificationSettings.DEFAULTS;
-        Object v = all().get(KEY_NOTIFY);
+        Object v = snapshot().get(KEY_NOTIFY);
         if (!(v instanceof Map<?, ?> raw)) {
             return d;
         }
@@ -813,7 +842,7 @@ public class AppSettingsStore {
      * 供侦测巡检每轮一次性读取，避免逐设备重复读设置文件。
      */
     public synchronized Map<String, List<MotionZone>> motionExcludeZones() {
-        Object v = all().get(KEY_MOTION_EXCLUDE_ZONES);
+        Object v = snapshot().get(KEY_MOTION_EXCLUDE_ZONES);
         Map<String, List<MotionZone>> out = new LinkedHashMap<>();
         if (v instanceof Map<?, ?> raw) {
             for (Map.Entry<?, ?> e : raw.entrySet()) {
@@ -949,7 +978,7 @@ public class AppSettingsStore {
 
     /** 整数读取（允许 0）；不存在 / 无效返回 null。 */
     private Integer getInteger(String key) {
-        Object v = all().get(key);
+        Object v = snapshot().get(key);
         if (v == null) {
             return null;
         }
@@ -965,7 +994,7 @@ public class AppSettingsStore {
 
     /** 布尔读取；不存在 / 无法识别返回 null。 */
     private Boolean getBoolean(String key) {
-        Object v = all().get(key);
+        Object v = snapshot().get(key);
         if (v == null) {
             return null;
         }
@@ -1010,6 +1039,7 @@ public class AppSettingsStore {
             } catch (IOException atomicUnsupported) {
                 Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
             }
+            invalidateCache();
         } catch (IOException e) {
             // 设置保存失败必须让用户感知（区别于录像状态等尽力而为的持久化），向上抛出
             throw new RuntimeException("设置保存失败：" + e.getMessage(), e);
@@ -1022,11 +1052,29 @@ public class AppSettingsStore {
     public record AiSettings(boolean enabled, double minScore) {
     }
 
+    public PresenceSettings presenceSettings() {
+        Object value = snapshot().get(KEY_PRESENCE);
+        if (value == null) {
+            return PresenceSettings.DEFAULTS;
+        }
+        try {
+            return PresenceSettings.parse(value);
+        } catch (IllegalArgumentException invalid) {
+            return PresenceSettings.DEFAULTS;
+        }
+    }
+
+    public synchronized void savePresence(PresenceSettings settings) {
+        Map<String, Object> data = all();
+        data.put(KEY_PRESENCE, mapper.convertValue(settings, MAP_TYPE));
+        persist(data);
+    }
+
     /** AI 检测设置；默认开启、置信度 0.5。模型不可用时服务侧自行跳过。 */
     public AiSettings aiSettings() {
         boolean enabled = true;
         double minScore = 0.5;
-        Object v = all().get(KEY_AI);
+        Object v = snapshot().get(KEY_AI);
         if (v instanceof Map<?, ?> raw) {
             Map<String, Object> m = (Map<String, Object>) raw;
             enabled = bool(m, "enabled", true);
@@ -1064,7 +1112,7 @@ public class AppSettingsStore {
      * 国内 NAS 访问 GitHub 不稳时可换成 gitee 仓库附件等镜像地址。
      */
     public String aiModelUrl() {
-        Object v = all().get(KEY_AI);
+        Object v = snapshot().get(KEY_AI);
         if (!(v instanceof Map<?, ?> raw)) {
             return null;
         }
@@ -1102,7 +1150,7 @@ public class AppSettingsStore {
             KEY_HLS_IDLE_SEC, KEY_HLS_AUDIO, KEY_HLS_PREWARM, KEY_SHARE_EVENT_DURATION_SEC,
             KEY_SHARE_SSE_HEARTBEAT_SEC, KEY_SHARE_PAGE_RELOAD_SEC, KEY_SHARE_CONFIG_POLL_SEC,
             KEY_DEVICE_QUALITY, KEY_PTZ_MODE, KEY_MOTION, KEY_MOTION_EXCLUDE_ZONES, KEY_NOTIFY, KEY_AI,
-            KEY_DUAL_LENS, KEY_SNAPSHOT_ARCHIVE, KEY_MQTT, KEY_DEVICE_ORDER);
+            KEY_DUAL_LENS, KEY_SNAPSHOT_ARCHIVE, KEY_MQTT, KEY_DEVICE_ORDER, KEY_PRESENCE);
 
     /**
      * v2.1.0 配置导入：只接受 {@link #IMPORTABLE_KEYS} 中的键，整体替换后原子落盘。

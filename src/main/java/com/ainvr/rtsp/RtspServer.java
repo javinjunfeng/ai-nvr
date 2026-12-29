@@ -35,7 +35,7 @@ public final class RtspServer {
     private final String bindAddress;
     private final StreamHub hub;
     private final CameraConnector connector;
-    /** RTSP 下行访问令牌；非空时所有请求须带 {@code ?t=<token>} 才放行。CLI 路径传 null（不鉴权）。 */
+    private final BoardRtspTickets tickets;
     private volatile String rtspToken;
 
     private EventLoopGroup bossGroup;
@@ -58,6 +58,12 @@ public final class RtspServer {
      * @param bindAddress 监听地址，如 {@code 127.0.0.1}（安全默认）或 {@code 0.0.0.0}（用户显式开启局域网直连）
      */
     public RtspServer(int port, StreamHub hub, CameraConnector connector, String rtspToken, String bindAddress) {
+        this(port, hub, connector, rtspToken, bindAddress, null);
+    }
+
+    public RtspServer(int port, StreamHub hub, CameraConnector connector, String rtspToken, String bindAddress,
+                      BoardRtspTickets tickets) {
+        this.tickets = tickets;
         this.port = port;
         this.hub = hub;
         this.connector = connector;
@@ -104,7 +110,7 @@ public final class RtspServer {
                     protected void initChannel(SocketChannel ch) {
                         ch.pipeline()
                                 .addLast(new RtspRequestDecoder())
-                                .addLast(biz, new RtspServerHandler(hub, connector, RtspServer.this::getToken));
+                                .addLast(biz, new RtspServerHandler(hub, connector, RtspServer.this::getToken, tickets));
                     }
                 });
         return b.bind(bindAddress, listenPort).sync().channel();

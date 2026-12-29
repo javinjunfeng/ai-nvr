@@ -4,6 +4,7 @@ import com.ainvr.cloud.LoginSession;
 import com.ainvr.cloud.MiCloudApi;
 import com.ainvr.cloud.MiCloudUnauthorizedException;
 import com.ainvr.miss.DualLens;
+import com.ainvr.input.ExternalInputs;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -104,7 +105,7 @@ public class MiotSleepService {
     private void probeAll() {
         List<String> dids = catalog.all().stream()
                 // 虚拟副镜头（did#2）不是真实云端设备，跳过；其休眠状态跟随主镜头
-                .filter(d -> !DualLens.isSecondary(d.did()))
+                .filter(d -> !DualLens.isSecondary(d.did()) && !ExternalInputs.isExternal(d.did()))
                 .map(d -> d.did())
                 .toList();
         for (String did : dids) {

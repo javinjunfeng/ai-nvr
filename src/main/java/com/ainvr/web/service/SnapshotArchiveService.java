@@ -34,9 +34,7 @@ import java.util.concurrent.TimeUnit;
  * <ul>
  *   <li><strong>复制而非移动</strong>：EventStore 的快照仍是事件生命周期的一部分
  *       （删除事件会同步清理），归档副本独立存在，删事件不丢归档；</li>
- *   <li><strong>AI 精化后触发</strong>：person/vehicle/pet 类型只会由本地 AI 检测精化产生
- *       （motion → refine），所以监听 {@link EventStore#addRefineListener} 一个点即可覆盖全部
- *       归档目标事件；精化发生在事件产生后数百毫秒，此时快照文件已落盘；</li>
+ *   <li>运动事件在 AI 精化后归档，静止人员与长时间滞留事件在新增时归档；</li>
  *   <li><strong>异步单线程</strong>：归档在独立单线程池执行，复制失败只记日志，绝不影响事件主链路；
  *       NAS 慢盘上连续 AI 事件会排队，队列有界（512）防内存膨胀，满了直接丢弃本条并告警；</li>
  *   <li><strong>目录名确定性</strong>：归档文件名由事件 id / 创建时间 / 类型推导（见
@@ -52,7 +50,7 @@ public class SnapshotArchiveService {
     private static final Logger log = LoggerFactory.getLogger(SnapshotArchiveService.class);
 
     /** 归档目标事件类型（与 AI 检测的精化产物一致）。 */
-    public static final Set<String> ARCHIVED_TYPES = Set.of("person", "vehicle", "pet");
+    public static final Set<String> ARCHIVED_TYPES = Set.of("person", "vehicle", "pet", "stationary", "loitering");
 
     private static final DateTimeFormatter DAY_DIR = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("HHmmss");
@@ -78,11 +76,16 @@ public class SnapshotArchiveService {
     public SnapshotArchiveService(AppSettingsStore settingsStore, EventStore events) {
         this.settingsStore = settingsStore;
         this.events = events;
-        events.addRefineListener(this::onRefined);
+        events.addRefineListener(this::queueArchive);
+        events.addListener(event -> {
+            if ("stationary".equals(event.type()) || "loitering".equals(event.type())) {
+                queueArchive(event);
+            }
+        });
     }
 
     /** AI 精化回调（EventStore 锁内调用）：只做入队，复制在工作线程执行。 */
-    private void onRefined(AlarmEvent e) {
+    private void queueArchive(AlarmEvent e) {
         if (e == null || !ARCHIVED_TYPES.contains(e.type()) || e.snapshot() == null || e.snapshot().isBlank()) {
             return;
         }
