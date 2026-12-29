@@ -43,6 +43,9 @@ class EventSearchClipContractTest {
                 "设置页缺少成片目录浏览/校验按钮");
         assertTrue(js.contains("browseDirFlow('clip')") && js.contains("function verifyClipDir"),
                 "缺少成片目录浏览选择与可写校验逻辑");
+        assertTrue(js.contains("if (state.clipConfigLoaded)") && js.contains("saveClipSettings(true)"),
+                "保存侦测设置时应联动保存事件独立成片配置");
+        assertTrue(html.contains("保存成片设置（含开关与目录）"), "成片保存按钮需明确包含开关与目录");
         assertTrue(js.contains("dirTarget === 'clip'"), "目录选择弹窗未支持成片目录目标");
         assertTrue(js.contains("function evClipActions"), "缺少事件卡片片段操作按钮");
         assertTrue(js.contains("data-evact=\"clipplay\""), "缺少播放片段按钮标记");

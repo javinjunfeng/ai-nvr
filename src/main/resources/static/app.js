@@ -2240,10 +2240,21 @@
         if (!$('setFaceRecEnabled')) return;
         try {
             var r = await api('api/ai/recognition/config');
+            state.faceRecLoaded = true;
             renderFaceRec(r || {});
         } catch (e) {
             if ($('faceModelState')) $('faceModelState').textContent = '读取人脸识别设置失败：' + e.message;
         }
+    }
+
+    /** 读取数字输入框；空白/非法时回落默认值，避免设置页尚未加载完时保存被后端校验拒绝。 */
+    function numOr(id, def) {
+        var el = $(id);
+        if (!el) return def;
+        var raw = String(el.value == null ? '' : el.value).trim();
+        if (!raw) return def;
+        var n = Number(raw);
+        return isFinite(n) ? n : def;
     }
 
     function faceRecBody() {
@@ -2251,13 +2262,13 @@
             enabled: $('setFaceRecEnabled').checked,
             personEnabled: $('setPersonRecEnabled') ? $('setPersonRecEnabled').checked : true,
             catEnabled: $('setCatRecEnabled') ? $('setCatRecEnabled').checked : true,
-            threshold: Number($('setFaceThreshold').value),
-            margin: Number($('setFaceMargin').value),
-            minFacePx: $('setFaceMinPx') ? Number($('setFaceMinPx').value) : 32,
-            catThreshold: $('setCatThreshold') ? Number($('setCatThreshold').value) : 0.60,
-            catMargin: $('setCatMargin') ? Number($('setCatMargin').value) : 0.05,
-            minCatPx: $('setCatMinPx') ? Number($('setCatMinPx').value) : 48,
-            periodicSec: $('setFacePeriodicSec') ? Number($('setFacePeriodicSec').value) : 0,
+            threshold: numOr('setFaceThreshold', 0.55),
+            margin: numOr('setFaceMargin', 0.05),
+            minFacePx: numOr('setFaceMinPx', 32),
+            catThreshold: numOr('setCatThreshold', 0.60),
+            catMargin: numOr('setCatMargin', 0.05),
+            minCatPx: numOr('setCatMinPx', 48),
+            periodicSec: numOr('setFacePeriodicSec', 0),
             yunetUrl: $('setYunetUrl') ? ($('setYunetUrl').value || '').trim() : '',
             sfaceUrl: $('setSfaceUrl') ? ($('setSfaceUrl').value || '').trim() : '',
             catModelUrl: $('setCatModelUrl') ? ($('setCatModelUrl').value || '').trim() : ''
@@ -2272,7 +2283,8 @@
                 body: JSON.stringify(body)
             });
             renderFaceRec(r || {});
-            if (!silent) toast('人脸识别设置已保存并立即生效', 'ok');
+            state.faceRecLoaded = true;
+            if (!silent) toast('身份识别设置已保存并立即生效', 'ok');
             return r || {};
         } catch (e) {
             if (e.status === 401) { scheduleGateRelock(); return null; }
@@ -6436,6 +6448,7 @@
         try {
             var c = await api('api/events/clip/config');
             if (!$('setClipEnabled')) return;
+            state.clipConfigLoaded = true;
             $('setClipEnabled').checked = !!c.enabled;
             $('setClipAuto').checked = c.auto !== false;
             $('setClipPre').value = c.preSec != null ? c.preSec : 15;
@@ -6452,13 +6465,13 @@
         }
     }
 
-    async function saveClipSettings() {
+    async function saveClipSettings(silent) {
         var body = {
             enabled: $('setClipEnabled').checked,
             auto: $('setClipAuto').checked,
-            preSec: Number($('setClipPre').value),
-            postSec: Number($('setClipPost').value),
-            maxTotalMB: Number($('setClipMaxMB').value),
+            preSec: numOr('setClipPre', 15),
+            postSec: numOr('setClipPost', 30),
+            maxTotalMB: numOr('setClipMaxMB', 2048),
             dir: $('setClipDir') ? ($('setClipDir').value || '').trim() : ''
         };
         try {
@@ -6467,17 +6480,18 @@
                 body: JSON.stringify(body)
             });
             if (saved && $('setClipDir')) $('setClipDir').value = saved.dir || '';
+            if (saved) state.clipConfigLoaded = true;
             if ($('setClipDirMsg')) {
                 $('setClipDirMsg').textContent = saved && saved.dir
                     ? '已保存并校验可写：' + saved.dir
                     : '已保存：使用默认目录（数据目录/events/clips）';
             }
-            toast('事件成片设置已保存并立即生效', 'ok');
+            if (!silent) toast('事件成片设置已保存并立即生效', 'ok');
             loadClipSettings();
         } catch (e) {
             if (e.status === 401) { scheduleGateRelock(); return; }
             if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '保存失败：' + (e.message || '未知错误');
-            toast('保存成片设置失败：' + e.message, 'err');
+            if (!silent) toast('保存成片设置失败：' + e.message, 'err');
         }
     }
 
@@ -6599,6 +6613,10 @@
                 body: JSON.stringify(body)
             });
             toast('运动侦测设置已保存并立即生效', 'ok');
+            // 同一卡片内的「事件独立成片」配置一起保存，避免只点底部保存按钮导致成片开关/目录丢失
+            if (state.clipConfigLoaded) {
+                try { await saveClipSettings(true); } catch (e2) { /* saveClipSettings 已自行提示 */ }
+            }
             loadMotionSettings();
             loadDashboard();
         } catch (e) { toast('保存失败：' + e.message, 'err'); }
@@ -8102,6 +8120,7 @@
         $('btnSavePw').addEventListener('click', changeAccessPassword);
         $('btnSaveAi').addEventListener('click', saveAi);
         if ($('btnSaveFaceRec')) $('btnSaveFaceRec').addEventListener('click', saveFaceRecSettings);
+        if ($('btnSaveFaceRecTop')) $('btnSaveFaceRecTop').addEventListener('click', saveFaceRecSettings);
         if ($('btnDownloadYunet')) $('btnDownloadYunet').addEventListener('click', function () { downloadRecModel('yunet', 'YuNet', 'btnDownloadYunet'); });
         if ($('btnDownloadSface')) $('btnDownloadSface').addEventListener('click', function () { downloadRecModel('sface', 'SFace', 'btnDownloadSface'); });
         if ($('btnDownloadCat')) $('btnDownloadCat').addEventListener('click', function () { downloadRecModel('cat', 'NekoNet', 'btnDownloadCat'); });
@@ -8165,6 +8184,10 @@
                 });
                 await api('api/settings/ai', { method: 'PUT', body: body });
                 toast('AI 检测设置已保存', 'ok');
+                // 同一卡片内的身份识别设置一起保存，避免只点 AI 检测保存按钮导致开关丢失
+                if (state.faceRecLoaded) {
+                    try { await saveFaceRecSettings(true); } catch (e2) { /* 保存失败时内部已处理 */ }
+                }
                 await loadSettings();
             } catch (e) {
                 if (e.status === 401) { scheduleGateRelock(); return; }

@@ -21,7 +21,8 @@ class FaceRecognitionContractTest {
         assertTrue(html.contains("id=\"setFaceRecEnabled\""), "设置页缺少人脸识别开关");
         assertTrue(html.contains("id=\"setFaceThreshold\"") && html.contains("id=\"setFaceMargin\""),
                 "设置页缺少阈值/间隔输入");
-        assertTrue(html.contains("id=\"btnSaveFaceRec\""), "设置页缺少保存按钮");
+        assertTrue(html.contains("id=\"btnSaveFaceRec\"") && html.contains("id=\"btnSaveFaceRecTop\""),
+                "设置页缺少身份识别保存按钮（开关下方与底部）");
         assertTrue(html.contains("id=\"btnDownloadYunet\"") && html.contains("id=\"btnDownloadSface\"")
                         && html.contains("id=\"btnDownloadCat\""),
                 "设置页缺少三个模型各自的独立下载按钮");
@@ -56,6 +57,8 @@ class FaceRecognitionContractTest {
         assertTrue(js.contains("function faceRecBody") && js.contains("yunetUrl")
                         && js.contains("catModelUrl"),
                 "缺少识别模型自定义下载地址提交逻辑");
+        assertTrue(js.contains("if (state.faceRecLoaded)") && js.contains("numOr("),
+                "保存 AI 检测设置时应联动保存身份识别，并对空输入做默认值兜底");
         assertTrue(js.contains("api/identities"), "缺少身份库接口调用");
         assertTrue(js.contains("function openIdentityModal") && js.contains("function uploadIdentityFiles"),
                 "缺少身份库弹窗与上传逻辑");
