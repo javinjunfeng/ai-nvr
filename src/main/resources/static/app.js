@@ -2144,18 +2144,40 @@
     /* ---------- v2.5.0 家庭成员人脸识别设置 ---------- */
     var faceRecPollTimer = null;
 
-    function faceRecModelText(r) {
-        if (r.downloading || r.catDownloading) {
-            var pct = r.downloadProgress != null && r.downloadProgress >= 0 ? r.downloadProgress + '%' : fmtModelBytes(r.downloadReceived);
-            var cpct = r.catDownloadProgress != null && r.catDownloadProgress >= 0 ? r.catDownloadProgress + '%' : fmtModelBytes(r.catDownloadReceived);
-            return '识别模型下载中… 人脸 ' + pct + ' / 猫 ' + cpct;
+    function recProgressText(progress, received) {
+        if (progress != null && progress >= 0) return progress + '%';
+        return fmtModelBytes(received) || '…';
+    }
+
+    function renderRecModel(ready, downloading, progress, received, error,
+                             stateId, btnId, label) {
+        var st = $(stateId);
+        var btn = $(btnId);
+        if (st) {
+            if (downloading) {
+                st.textContent = '下载中… ' + recProgressText(progress, received);
+            } else if (error) {
+                st.textContent = '下载失败：' + error;
+            } else {
+                st.textContent = ready ? '已就绪' : '未下载';
+            }
         }
+        if (btn) {
+            btn.disabled = !!downloading;
+            btn.textContent = downloading ? '下载中…'
+                : (ready ? ('重新下载 ' + label) : ('下载 ' + label));
+            btn.dataset.ready = ready ? '1' : '0';
+        }
+    }
+
+    function faceRecModelText(r) {
         var y = r.yunetReady ? 'YuNet 已就绪' : 'YuNet 未下载';
         var s = r.sfaceReady ? 'SFace 已就绪' : 'SFace 未下载';
-        var c = r.catReady ? '猫模型已就绪' : '猫模型未下载';
+        var c = r.catReady ? 'NekoNet 已就绪' : 'NekoNet 未下载';
         var text = y + ' · ' + s + ' · ' + c + '（目录：' + (r.modelsDir || '') + '）';
-        if (r.downloadError) text += ' · 人脸模型下载失败：' + r.downloadError;
-        if (r.catDownloadError) text += ' · 猫模型下载失败：' + r.catDownloadError;
+        if (r.yunetDownloadError) text += ' · YuNet 下载失败：' + r.yunetDownloadError;
+        if (r.sfaceDownloadError) text += ' · SFace 下载失败：' + r.sfaceDownloadError;
+        if (r.catDownloadError) text += ' · NekoNet 下载失败：' + r.catDownloadError;
         return text;
     }
 
@@ -2190,20 +2212,25 @@
         if (st) st.textContent = faceRecModelText(r);
         var hint = $('setFaceRecHint');
         if (hint) {
-            hint.textContent = '默认关闭；需先下载识别模型（人脸 YuNet+SFace 约 38MB、猫 NekoNet 约 24MB），'
-                + '并在「身份库」创建家庭成员/家猫样本。人脸阈值默认 0.55、猫阈值默认 0.60；识别结果写入事件身份标签。'
+            hint.textContent = '默认关闭；三个模型可分别独立下载（YuNet 约 227KB、SFace 约 37MB、NekoNet 约 24MB），'
+                + '模型已就绪时按钮变为“重新下载”可覆盖更新；并在「身份库」创建家庭成员/家猫样本。'
+                + '人脸阈值默认 0.55、猫阈值默认 0.60；识别结果写入事件身份标签。'
                 + '定时抽帧间隔（秒，0=关闭）开启后按周期识别在线摄像头并写入事件（同一身份 60 秒内不重复）。';
         }
-        var btn = $('btnFaceRecModels');
-        if (btn) {
-            var allReady = !!r.yunetReady && !!r.sfaceReady && !!r.catReady;
-            btn.disabled = !!(r.downloading || r.catDownloading);
-            btn.textContent = (r.downloading || r.catDownloading) ? '下载中…'
-                : (allReady ? '模型已就绪' : '下载识别模型');
-        }
-        if ((r.downloading || r.catDownloading) && !faceRecPollTimer) {
+        renderRecModel(!!r.yunetReady, !!r.yunetDownloading, r.yunetDownloadProgress,
+            r.yunetDownloadReceived, r.yunetDownloadError || '',
+            'yunetModelState', 'btnDownloadYunet', 'YuNet');
+        renderRecModel(!!r.sfaceReady, !!r.sfaceDownloading, r.sfaceDownloadProgress,
+            r.sfaceDownloadReceived, r.sfaceDownloadError || '',
+            'sfaceModelState', 'btnDownloadSface', 'SFace');
+        renderRecModel(!!r.catReady, !!r.catDownloading, r.catDownloadProgress,
+            r.catDownloadReceived, r.catDownloadError || '',
+            'catModelState', 'btnDownloadCat', 'NekoNet');
+        var anyDownloading = !!(r.yunetDownloading || r.sfaceDownloading || r.catDownloading
+            || r.downloading || r.catDownloading);
+        if (anyDownloading && !faceRecPollTimer) {
             faceRecPollTimer = setInterval(function () { loadFaceRecSettings(); }, 1500);
-        } else if (!r.downloading && !r.catDownloading && faceRecPollTimer) {
+        } else if (!anyDownloading && faceRecPollTimer) {
             clearInterval(faceRecPollTimer);
             faceRecPollTimer = null;
         }
@@ -2254,22 +2281,22 @@
         }
     }
 
-    async function downloadFaceModels() {
-        var btn = $('btnFaceRecModels');
+    async function downloadRecModel(model, label, btnId) {
+        var btn = $(btnId);
         if (btn) btn.disabled = true;
         try {
-            // 先保存当前填写（含自定义模型下载地址），再按配置地址下载
+            // 先保存当前填写（含该模型自定义下载地址），再按配置地址单独下载该模型
             await saveFaceRecSettings(true);
-            var force = $('setFaceRecForce') ? !!$('setFaceRecForce').checked : false;
-            var r = await api('api/ai/recognition/download-models', {
+            var force = btn && btn.dataset.ready === '1';
+            var r = await api('api/ai/recognition/download-models/' + encodeURIComponent(model), {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ force: force })
             });
             renderFaceRec(r || {});
-            toast('已开始下载识别模型', 'ok');
+            toast('已开始下载 ' + label + ' 模型', 'ok');
         } catch (e) {
             if (e.status === 401) { scheduleGateRelock(); return; }
-            toast('下载识别模型失败：' + e.message, 'err');
+            toast('下载 ' + label + ' 模型失败：' + e.message, 'err');
             loadFaceRecSettings();
         }
     }
@@ -3346,16 +3373,19 @@
     var dirTarget = 'recording';
 
     function openDirModal(target) {
-        dirTarget = target === 'archive' ? 'archive' : 'recording';
+        dirTarget = target === 'archive' || target === 'clip' ? target : 'recording';
         dirPicked = null;
-        $('dirTitle').textContent = dirTarget === 'archive' ? '选择快照归档目录（服务器）' : '选择录像存储目录（服务器）';
+        $('dirTitle').textContent = dirTarget === 'archive' ? '选择快照归档目录（服务器）'
+            : (dirTarget === 'clip' ? '选择事件成片存储目录（服务器）' : '选择录像存储目录（服务器）');
         $('dirConfirm').disabled = true;
         $('dirSelected').textContent = '未选择';
         $('dirModal').hidden = false;
         var archiveCfg = (state.settings && state.settings.snapshotArchive) || {};
         var start = dirTarget === 'archive'
             ? (archiveCfg.dir || '')
-            : ((state.settings && state.settings.recordingDir) || '');
+            : (dirTarget === 'clip'
+                ? ($('setClipDir') ? $('setClipDir').value || '' : '')
+                : ((state.settings && state.settings.recordingDir) || ''));
         // 飞牛宿主内提供系统文件选择器入口；独立浏览器保持隐藏（CSS sdk-only）
         whenTrimHost(function (t) {
             $('dirSysPick').hidden = !t;
@@ -3367,10 +3397,19 @@
     }
 
     /** 把选定目录落到对应输入框并解锁保存按钮（系统选择器直达 / 弹窗确认共用）。 */
+    function dirPickTitle() {
+        if (dirTarget === 'archive') return '选择快照归档目录';
+        if (dirTarget === 'clip') return '选择事件成片存储目录';
+        return '选择录像存储目录';
+    }
+
     function applyPickedDir(p) {
         if (dirTarget === 'archive') {
             $('setArchiveDirInput').value = p;
             $('btnSaveArchiveDir').disabled = false;
+        } else if (dirTarget === 'clip') {
+            $('setClipDir').value = p;
+            if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '已选择目录（记住点击「保存成片设置」生效）：' + p;
         } else {
             $('setDirInput').value = p;
             $('btnSaveDir').disabled = false;
@@ -3380,12 +3419,12 @@
     /** 「浏览…」入口：飞牛宿主直接调系统文件选择器（沙盒内后端列不出 fnOS 目录），
      *  选完自动向宿主申请存储授权；取消 / 失败 / 独立浏览器回落服务器目录弹窗。 */
     async function browseDirFlow(target) {
-        dirTarget = target === 'archive' ? 'archive' : 'recording';
+        dirTarget = target === 'archive' || target === 'clip' ? target : 'recording';
         var t = trimState.app;
         if (!t) { openDirModal(dirTarget); return; }
         // 宿主握手期间用户已等待：给出即时反馈再弹系统选择器
         toast('正在打开飞牛文件选择器…');
-        var picked = await trimPickDir(dirTarget === 'archive' ? '选择快照归档目录' : '选择录像存储目录');
+        var picked = await trimPickDir(dirPickTitle());
         if (!picked) { openDirModal(dirTarget); return; }
         var p = picked.replace(/\/+$/, '') || '/';
         var ok = await trimAuthorizePath(p); // v2.3.1 选完即申请授权
@@ -3407,7 +3446,7 @@
 
     /** 飞牛系统文件选择器：选完目录后申请授权、校验可写性并作为当前选择。 */
     async function sysPickDir() {
-        var picked = await trimPickDir(dirTarget === 'archive' ? '选择快照归档目录' : '选择录像存储目录');
+        var picked = await trimPickDir(dirPickTitle());
         if (!picked) return;
         var p = picked.replace(/\/+$/, '') || '/';
         await trimAuthorizePath(p); // v2.3.1 选完即申请授权
@@ -3575,6 +3614,9 @@
         if (dirTarget === 'archive') {
             $('setArchiveDirInput').value = dirPicked;
             $('btnSaveArchiveDir').disabled = false;
+        } else if (dirTarget === 'clip') {
+            $('setClipDir').value = dirPicked;
+            if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '已选择目录（记住点击「保存成片设置」生效）：' + dirPicked;
         } else {
             $('setDirInput').value = dirPicked;
             $('btnSaveDir').disabled = false;
@@ -6400,6 +6442,11 @@
             $('setClipPost').value = c.postSec != null ? c.postSec : 30;
             $('setClipMaxMB').value = c.maxTotalMB != null ? c.maxTotalMB : 2048;
             if ($('setClipDir')) $('setClipDir').value = c.dir || '';
+            if ($('setClipDirMsg')) {
+                $('setClipDirMsg').textContent = c.dir
+                    ? '当前成片存储目录：' + c.dir
+                    : '当前使用默认目录：数据目录/events/clips（如需单独目录请点「浏览…」选择后保存）';
+            }
         } catch (e) {
             if ($('setClipHint')) $('setClipHint').textContent = '读取成片设置失败：' + e.message;
         }
@@ -6415,16 +6462,49 @@
             dir: $('setClipDir') ? ($('setClipDir').value || '').trim() : ''
         };
         try {
-            await api('api/events/clip/config', {
+            var saved = await api('api/events/clip/config', {
                 method: 'PUT', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body)
             });
+            if (saved && $('setClipDir')) $('setClipDir').value = saved.dir || '';
+            if ($('setClipDirMsg')) {
+                $('setClipDirMsg').textContent = saved && saved.dir
+                    ? '已保存并校验可写：' + saved.dir
+                    : '已保存：使用默认目录（数据目录/events/clips）';
+            }
             toast('事件成片设置已保存并立即生效', 'ok');
             loadClipSettings();
         } catch (e) {
             if (e.status === 401) { scheduleGateRelock(); return; }
+            if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '保存失败：' + (e.message || '未知错误');
             toast('保存成片设置失败：' + e.message, 'err');
         }
+    }
+
+    /** 成片存储目录可写性校验（与快照归档一致，走后端 browse 校验端点）。 */
+    async function verifyClipDir() {
+        var dir = $('setClipDir') ? ($('setClipDir').value || '').trim() : '';
+        if (!dir) { toast('当前使用默认目录；请先选择独立成片目录', 'err'); return; }
+        try {
+            var d = await api('api/settings/browse?path=' + encodeURIComponent(dir) + '&create=1');
+            if (d && d.currentWritable) {
+                toast('目录可写：' + dir, 'ok');
+                if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '目录可写：' + dir;
+                return;
+            }
+            toast('目录不可写（检查 fnOS 应用存储授权）：' + dir, 'err');
+            if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '目录不可写：' + dir;
+        } catch (e) {
+            if (e.status === 401) { scheduleGateRelock(); return; }
+            toast('校验失败：' + (e.message || dir), 'err');
+        }
+    }
+
+    /** 恢复默认成片存储目录（清空并保存）。 */
+    async function resetClipDir() {
+        if (!confirm('确认恢复默认成片存储目录（数据目录/events/clips）？\n仅影响之后新生成的片段；历史片段仍按原路径访问与清理。')) return;
+        if ($('setClipDir')) $('setClipDir').value = '';
+        await saveClipSettings();
     }
 
     /* ---------- 设置页：运动侦测与自动录像 ---------- */
@@ -7932,6 +8012,9 @@
         });
         $('btnSaveMotion').addEventListener('click', saveMotionSettings);
         if ($('btnSaveClip')) $('btnSaveClip').addEventListener('click', saveClipSettings);
+        if ($('btnBrowseClipDir')) $('btnBrowseClipDir').addEventListener('click', function () { browseDirFlow('clip'); });
+        if ($('btnTestClipDir')) $('btnTestClipDir').addEventListener('click', verifyClipDir);
+        if ($('btnResetClipDir')) $('btnResetClipDir').addEventListener('click', resetClipDir);
         $('btnMotionStatus').addEventListener('click', showMotionStatus);
         $('btnSaveNotify').addEventListener('click', saveNotifySettings);
         $('btnTestNotifyWebhook').addEventListener('click', function () { testNotify('webhook'); });
@@ -8019,7 +8102,9 @@
         $('btnSavePw').addEventListener('click', changeAccessPassword);
         $('btnSaveAi').addEventListener('click', saveAi);
         if ($('btnSaveFaceRec')) $('btnSaveFaceRec').addEventListener('click', saveFaceRecSettings);
-        if ($('btnFaceRecModels')) $('btnFaceRecModels').addEventListener('click', downloadFaceModels);
+        if ($('btnDownloadYunet')) $('btnDownloadYunet').addEventListener('click', function () { downloadRecModel('yunet', 'YuNet', 'btnDownloadYunet'); });
+        if ($('btnDownloadSface')) $('btnDownloadSface').addEventListener('click', function () { downloadRecModel('sface', 'SFace', 'btnDownloadSface'); });
+        if ($('btnDownloadCat')) $('btnDownloadCat').addEventListener('click', function () { downloadRecModel('cat', 'NekoNet', 'btnDownloadCat'); });
         if ($('btnOpenIdentities')) $('btnOpenIdentities').addEventListener('click', openIdentityModal);
         if ($('identityClose')) $('identityClose').addEventListener('click', closeIdentityModal);
         if ($('identityModal')) {

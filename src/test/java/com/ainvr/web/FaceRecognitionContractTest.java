@@ -21,8 +21,16 @@ class FaceRecognitionContractTest {
         assertTrue(html.contains("id=\"setFaceRecEnabled\""), "设置页缺少人脸识别开关");
         assertTrue(html.contains("id=\"setFaceThreshold\"") && html.contains("id=\"setFaceMargin\""),
                 "设置页缺少阈值/间隔输入");
-        assertTrue(html.contains("id=\"btnSaveFaceRec\"") && html.contains("id=\"btnFaceRecModels\""),
-                "设置页缺少保存/模型下载按钮");
+        assertTrue(html.contains("id=\"btnSaveFaceRec\""), "设置页缺少保存按钮");
+        assertTrue(html.contains("id=\"btnDownloadYunet\"") && html.contains("id=\"btnDownloadSface\"")
+                        && html.contains("id=\"btnDownloadCat\""),
+                "设置页缺少三个模型各自的独立下载按钮");
+        assertTrue(html.contains("id=\"yunetModelState\"") && html.contains("id=\"sfaceModelState\"")
+                        && html.contains("id=\"catModelState\""),
+                "设置页缺少三个模型各自的独立状态显示");
+        assertTrue(html.contains("class=\"rec-model-grid\"") && html.contains("data-rec-model=\"yunet\"")
+                        && html.contains("data-rec-model=\"sface\"") && html.contains("data-rec-model=\"cat\""),
+                "设置页识别模型布局未按模型分开");
         assertTrue(html.contains("id=\"btnOpenIdentities\""), "设置页缺少身份库入口");
         assertTrue(html.contains("id=\"identityModal\""), "缺少身份库弹窗");
         assertTrue(html.contains("id=\"identityList\"") && html.contains("id=\"identityPickSelect\""),
@@ -35,7 +43,9 @@ class FaceRecognitionContractTest {
         assertTrue(html.contains("id=\"setFaceMinPx\"") && html.contains("id=\"setCatMargin\"")
                         && html.contains("id=\"setCatMinPx\""),
                 "设置页缺少完整识别参数输入");
-        assertTrue(html.contains("id=\"setFaceRecForce\""), "设置页缺少强制重新下载选项");
+        assertTrue(js.contains("function downloadRecModel"), "缺少单个模型独立下载逻辑");
+        assertTrue(js.contains("api/ai/recognition/download-models/' + encodeURIComponent(model)"),
+                "缺少按模型独立下载接口调用");
         assertTrue(html.contains("人脸相似度阈值") && html.contains("家猫相似度阈值")
                         && html.contains("定时抽帧识别间隔"),
                 "设置页每个识别参数应带可见说明");

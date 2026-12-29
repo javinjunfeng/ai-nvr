@@ -107,10 +107,14 @@ public class FaceRecognitionService {
     private boolean yunetUnavailable;
     private boolean sfaceUnavailable;
 
-    private volatile boolean downloading;
-    private volatile long dlReceived;
-    private volatile long dlTotal;
-    private volatile String dlError;
+    private volatile boolean yunetDownloading;
+    private volatile boolean sfaceDownloading;
+    private volatile long yunetReceived;
+    private volatile long yunetTotal;
+    private volatile long sfaceReceived;
+    private volatile long sfaceTotal;
+    private volatile String yunetError;
+    private volatile String sfaceError;
 
     @Autowired
     public FaceRecognitionService(IdentityStore identities,
@@ -167,15 +171,40 @@ public class FaceRecognitionService {
         m.put("sfaceUrl", effectiveSfaceUrl());
         m.put("yunetDefaultUrl", DEFAULT_YUNET_URL);
         m.put("sfaceDefaultUrl", DEFAULT_SFACE_URL);
-        m.put("downloading", downloading);
-        if (downloading) {
-            m.put("downloadReceived", dlReceived);
-            m.put("downloadTotal", dlTotal);
-            m.put("downloadProgress", dlTotal > 0
-                    ? Math.min(100, Math.round(dlReceived * 100.0 / dlTotal)) : -1);
+        m.put("yunetDownloading", yunetDownloading);
+        if (yunetDownloading) {
+            m.put("yunetDownloadReceived", yunetReceived);
+            m.put("yunetDownloadTotal", yunetTotal);
+            m.put("yunetDownloadProgress", yunetTotal > 0
+                    ? Math.min(100, Math.round(yunetReceived * 100.0 / yunetTotal)) : -1);
         }
-        if (dlError != null) {
-            m.put("downloadError", dlError);
+        if (yunetError != null) {
+            m.put("yunetDownloadError", yunetError);
+        }
+        m.put("sfaceDownloading", sfaceDownloading);
+        if (sfaceDownloading) {
+            m.put("sfaceDownloadReceived", sfaceReceived);
+            m.put("sfaceDownloadTotal", sfaceTotal);
+            m.put("sfaceDownloadProgress", sfaceTotal > 0
+                    ? Math.min(100, Math.round(sfaceReceived * 100.0 / sfaceTotal)) : -1);
+        }
+        if (sfaceError != null) {
+            m.put("sfaceDownloadError", sfaceError);
+        }
+        boolean anyDownloading = yunetDownloading || sfaceDownloading;
+        m.put("downloading", anyDownloading);
+        if (anyDownloading) {
+            boolean useYunet = yunetDownloading;
+            long received = useYunet ? yunetReceived : sfaceReceived;
+            long total = useYunet ? yunetTotal : sfaceTotal;
+            m.put("downloadReceived", received);
+            m.put("downloadTotal", total);
+            m.put("downloadProgress", total > 0
+                    ? Math.min(100, Math.round(received * 100.0 / total)) : -1);
+        }
+        String err = yunetError != null ? yunetError : sfaceError;
+        if (err != null) {
+            m.put("downloadError", err);
         }
         m.put("identityCount", identities.list().size());
         return m;
@@ -208,56 +237,87 @@ public class FaceRecognitionService {
 
     /** force=true 时覆盖重新下载已有模型（用于切换自定义下载地址后重试）。 */
     public synchronized boolean startModelDownload(boolean force) {
-        if (downloading) {
+        boolean a = startYunetDownload(force);
+        boolean b = startSfaceDownload(force);
+        return a || b;
+    }
+
+    /** 单独下载 YuNet 人脸检测模型；已在下载或（非强制时）已就绪返回 false。 */
+    public synchronized boolean startYunetDownload(boolean force) {
+        if (yunetDownloading) {
             return false;
         }
-        boolean needYunet = force || !Files.isRegularFile(yunetPath());
-        boolean needSface = force || !Files.isRegularFile(sfacePath());
-        if (!needYunet && !needSface) {
+        if (!force && Files.isRegularFile(yunetPath())) {
             return false;
         }
-        String yunetUrl = effectiveYunetUrl();
-        String sfaceUrl = effectiveSfaceUrl();
-        downloading = true;
-        dlError = null;
-        dlReceived = 0;
-        dlTotal = 0;
-        Thread t = new Thread(() -> runDownload(needYunet, needSface, yunetUrl, sfaceUrl),
-                "face-model-download");
+        yunetDownloading = true;
+        yunetError = null;
+        yunetReceived = 0;
+        yunetTotal = 0;
+        String url = effectiveYunetUrl();
+        Thread t = new Thread(() -> runModelDownload(true, url, yunetPath(), MIN_YUNET_BYTES),
+                "yunet-model-download");
         t.setDaemon(true);
         t.start();
-        log.info("开始下载人脸识别模型（yunet={}, sface={}, yunetUrl={}, sfaceUrl={}）",
-                needYunet, needSface, yunetUrl, sfaceUrl);
+        log.info("开始下载 YuNet 人脸检测模型：{}", url);
         return true;
     }
 
-    private void runDownload(boolean needYunet, boolean needSface, String yunetUrl, String sfaceUrl) {
+    /** 单独下载 SFace 人脸特征模型；已在下载或（非强制时）已就绪返回 false。 */
+    public synchronized boolean startSfaceDownload(boolean force) {
+        if (sfaceDownloading) {
+            return false;
+        }
+        if (!force && Files.isRegularFile(sfacePath())) {
+            return false;
+        }
+        sfaceDownloading = true;
+        sfaceError = null;
+        sfaceReceived = 0;
+        sfaceTotal = 0;
+        String url = effectiveSfaceUrl();
+        Thread t = new Thread(() -> runModelDownload(false, url, sfacePath(), MIN_SFACE_BYTES),
+                "sface-model-download");
+        t.setDaemon(true);
+        t.start();
+        log.info("开始下载 SFace 人脸特征模型：{}", url);
+        return true;
+    }
+
+    private void runModelDownload(boolean yunet, String url, Path dst, long minBytes) {
         try {
             Files.createDirectories(modelsDir);
-            if (needYunet) {
-                downloadOne(yunetUrl, yunetPath(), MIN_YUNET_BYTES);
-            }
-            if (needSface) {
-                downloadOne(sfaceUrl, sfacePath(), MIN_SFACE_BYTES);
-            }
+            downloadOne(url, dst, minBytes, yunet);
             synchronized (inferenceLock) {
-                closeQuietly(yunetSession);
-                closeQuietly(sfaceSession);
-                yunetSession = null;
-                sfaceSession = null;
-                yunetUnavailable = false;
-                sfaceUnavailable = false;
+                if (yunet) {
+                    closeQuietly(yunetSession);
+                    yunetSession = null;
+                    yunetUnavailable = false;
+                } else {
+                    closeQuietly(sfaceSession);
+                    sfaceSession = null;
+                    sfaceUnavailable = false;
+                }
             }
-            log.info("人脸识别模型下载完成");
+            log.info("模型下载完成：{}", dst.getFileName());
         } catch (Exception e) {
-            dlError = e.toString();
-            log.warn("人脸识别模型下载失败：{}", e.toString());
+            if (yunet) {
+                yunetError = e.toString();
+            } else {
+                sfaceError = e.toString();
+            }
+            log.warn("{} 模型下载失败：{}", yunet ? "YuNet" : "SFace", e.toString());
         } finally {
-            downloading = false;
+            if (yunet) {
+                yunetDownloading = false;
+            } else {
+                sfaceDownloading = false;
+            }
         }
     }
 
-    private void downloadOne(String url, Path dst, long minBytes) throws IOException, InterruptedException {
+    private void downloadOne(String url, Path dst, long minBytes, boolean yunet)
+            throws IOException, InterruptedException {
         Path tmp = dst.resolveSibling(dst.getFileName() + ".part");
         HttpClient client = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -273,7 +333,11 @@ public class FaceRecognitionService {
             throw new IOException("HTTP " + resp.statusCode() + "（" + url + "）");
         }
         long total = resp.headers().firstValueAsLong("Content-Length").orElse(-1);
-        dlTotal = total;
+        if (yunet) {
+            yunetTotal = total;
+        } else {
+            sfaceTotal = total;
+        }
         long received = 0;
         try (InputStream in = resp.body();
              java.io.OutputStream out = Files.newOutputStream(tmp)) {
@@ -282,7 +346,11 @@ public class FaceRecognitionService {
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
                 received += n;
-                dlReceived = received;
+                if (yunet) {
+                    yunetReceived = received;
+                } else {
+                    sfaceReceived = received;
+                }
             }
         }
         if (received < minBytes) {

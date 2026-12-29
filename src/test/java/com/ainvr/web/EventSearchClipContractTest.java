@@ -39,6 +39,11 @@ class EventSearchClipContractTest {
         assertTrue(html.contains("id=\"setClipEnabled\"") && html.contains("id=\"btnSaveClip\""),
                 "设置页缺少事件成片开关/保存按钮");
         assertTrue(html.contains("id=\"setClipDir\""), "设置页缺少独立成片存储目录输入");
+        assertTrue(html.contains("id=\"btnBrowseClipDir\"") && html.contains("id=\"btnTestClipDir\""),
+                "设置页缺少成片目录浏览/校验按钮");
+        assertTrue(js.contains("browseDirFlow('clip')") && js.contains("function verifyClipDir"),
+                "缺少成片目录浏览选择与可写校验逻辑");
+        assertTrue(js.contains("dirTarget === 'clip'"), "目录选择弹窗未支持成片目录目标");
         assertTrue(js.contains("function evClipActions"), "缺少事件卡片片段操作按钮");
         assertTrue(js.contains("data-evact=\"clipplay\""), "缺少播放片段按钮标记");
         assertTrue(js.contains("function generateEvClip") && js.contains("function playEvClip"),

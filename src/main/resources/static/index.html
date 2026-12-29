@@ -12,7 +12,7 @@
     <base href="./">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230e1116'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322d3ee'/%3E%3C/svg%3E">
     <title>aiNVR · AI 增强摄像头 NVR</title>
-    <link rel="stylesheet" href="style.css?v=118">
+    <link rel="stylesheet" href="style.css?v=119">
 </head>
 <body>
 
@@ -460,11 +460,17 @@
                         <input type="number" id="setClipMaxMB" min="100" max="102400" step="100">
                         <button class="btn" id="btnSaveClip" type="button">保存成片设置</button>
                     </div>
-                    <label>独立成片存储目录（绝对路径，留空使用数据目录/events/clips）</label>
-                    <div class="set-edit">
-                        <input type="text" id="setClipDir" placeholder="如 /vol3/事件成片（留空=默认目录）" autocomplete="off">
-                        <span class="muted small">仅影响之后新生成的片段；历史片段仍按原路径访问与清理</span>
+                    <label>独立成片存储目录（留空使用数据目录/events/clips）</label>
+                    <div class="set-pick">
+                        <input type="text" id="setClipDir" readonly placeholder="留空=默认目录；点击右侧“浏览”选择服务器上的目录">
+                        <button class="btn" id="btnBrowseClipDir" type="button">浏览…</button>
                     </div>
+                    <div class="set-actions">
+                        <button class="btn" id="btnTestClipDir" type="button">校验目录可写</button>
+                        <button class="btn soft" id="btnResetClipDir" type="button">恢复默认目录</button>
+                    </div>
+                    <div id="setClipDirMsg" class="muted small"></div>
+                    <p class="muted small">仅影响之后新生成的片段；历史片段仍按原路径访问与清理。目录选择与快照归档一致：选完点「保存成片设置」后校验并生效。</p>
                     <p class="muted small" id="setClipHint">片段依赖录像（持续录像或运动自动录像）；无录像时按需生成会提示无录像。超出容量从最旧片段开始清理，事件删除时片段一并删除。</p>
                     <label class="ev-switch"><input type="checkbox" id="setMotionSchedule"> 仅在指定时段侦测（如仅夜间；支持跨午夜）</label>
                     <div class="set-edit" id="setMotionScheduleRow" hidden>
@@ -767,17 +773,45 @@
                         <input type="number" id="setFacePeriodicSec" min="0" max="3600" step="5" title="按周期对在线摄像头抽帧识别，同一身份 60 秒内不重复写事件">
                         <span class="muted small">0 表示关闭定时识别，仅事件触发/手动扫描时识别；开启后按此间隔扫描在线摄像头</span>
                     </div>
-                    <label>模型下载地址（留空使用内置默认 GitHub 地址，可填镜像地址）</label>
-                    <div class="set-edit">
-                        <input type="text" id="setYunetUrl" placeholder="YuNet 人脸检测模型 URL（约 227KB）" autocomplete="off">
-                        <input type="text" id="setSfaceUrl" placeholder="SFace 人脸特征模型 URL（约 37MB）" autocomplete="off">
-                        <input type="text" id="setCatModelUrl" placeholder="NekoNet 家猫特征模型 URL（约 24MB）" autocomplete="off">
+                    <h4>识别模型下载（每个模型独立下载）</h4>
+                    <p class="muted small">三个模型各自独立显示状态、下载地址与下载按钮；地址留空使用内置默认 GitHub 地址，可填 http/https 镜像地址；每个按钮下方有对应模型用途说明。</p>
+                    <div class="rec-model-grid">
+                        <div class="rec-model-card" data-rec-model="yunet">
+                            <div class="rec-model-head">
+                                <strong>YuNet 人脸检测模型</strong>
+                                <span id="yunetModelState" class="muted small">未下载</span>
+                            </div>
+                            <p class="muted small">用途：在画面中定位人脸并输出 5 个关键点（约 227KB）。未下载时人脸识别不可用。</p>
+                            <input type="text" id="setYunetUrl" placeholder="留空=内置默认 YuNet 地址" autocomplete="off">
+                            <div class="rec-model-actions">
+                                <button class="btn" id="btnDownloadYunet" type="button">下载 YuNet</button>
+                            </div>
+                        </div>
+                        <div class="rec-model-card" data-rec-model="sface">
+                            <div class="rec-model-head">
+                                <strong>SFace 人脸特征模型</strong>
+                                <span id="sfaceModelState" class="muted small">未下载</span>
+                            </div>
+                            <p class="muted small">用途：把对齐后的人脸提取为 128 维特征，用于身份库匹配（约 37MB）。</p>
+                            <input type="text" id="setSfaceUrl" placeholder="留空=内置默认 SFace 地址" autocomplete="off">
+                            <div class="rec-model-actions">
+                                <button class="btn" id="btnDownloadSface" type="button">下载 SFace</button>
+                            </div>
+                        </div>
+                        <div class="rec-model-card" data-rec-model="cat">
+                            <div class="rec-model-head">
+                                <strong>NekoNet 家猫特征模型</strong>
+                                <span id="catModelState" class="muted small">未下载</span>
+                            </div>
+                            <p class="muted small">用途：对 AI 检出的猫框提取 128 维个体特征，用于家猫身份匹配（约 24MB）；需先下载 AI 目标检测模型。</p>
+                            <input type="text" id="setCatModelUrl" placeholder="留空=内置默认 NekoNet 地址" autocomplete="off">
+                            <div class="rec-model-actions">
+                                <button class="btn" id="btnDownloadCat" type="button">下载 NekoNet</button>
+                            </div>
+                        </div>
                     </div>
-                    <p class="muted small">分别对应：YuNet 负责人脸检测定位，SFace 负责 128 维人脸特征，NekoNet 负责 128 维家猫特征；支持 http/https，需返回 ONNX 模型文件。</p>
                     <div class="set-edit">
-                        <label class="ev-switch inline"><input type="checkbox" id="setFaceRecForce"> 重新下载（覆盖已有模型）</label>
-                        <button class="btn primary" id="btnSaveFaceRec" type="button">保存</button>
-                        <button class="btn" id="btnFaceRecModels" type="button">下载识别模型</button>
+                        <button class="btn primary" id="btnSaveFaceRec" type="button">保存参数与地址</button>
                         <button class="btn" id="btnOpenIdentities" type="button">身份库</button>
                     </div>
                     <p class="muted small" id="setFaceRecHint"></p>
@@ -1251,9 +1285,9 @@
 <div id="toast" class="toast"></div>
 
 <script src="vendor/hls.min.js"></script>
-<script src="vendor/mp4box.all.min.js?v=118"></script>
-<script type="module" src="vendor/trimapp-bridge.js?v=118"></script>
-<script src="watchdog.js?v=118"></script>
-<script src="app.js?v=118"></script>
+<script src="vendor/mp4box.all.min.js?v=119"></script>
+<script type="module" src="vendor/trimapp-bridge.js?v=119"></script>
+<script src="watchdog.js?v=119"></script>
+<script src="app.js?v=119"></script>
 </body>
 </html>

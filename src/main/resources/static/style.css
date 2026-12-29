@@ -616,6 +616,11 @@ button.net.sleep:hover { filter: brightness(1.15); }
 .ev-type-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .ev-type-chips .chip { font-size: 11px; padding: 4px 10px; }
 #evSummary { margin-bottom: 10px; }
+.rec-model-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); margin: 8px 0 12px; }
+.rec-model-card { border: 1px solid var(--line-strong); border-radius: 10px; padding: 10px; background: var(--chip-bg); display: flex; flex-direction: column; gap: 6px; }
+.rec-model-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.rec-model-card input[type="text"] { width: 100%; min-width: 0; }
+.rec-model-actions { display: flex; gap: 8px; margin-top: 2px; }
 .identity-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; max-height: 38vh; overflow: auto; }
 .identity-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .identity-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

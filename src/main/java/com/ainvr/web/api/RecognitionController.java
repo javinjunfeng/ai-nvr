@@ -5,6 +5,7 @@ import com.ainvr.store.RecognitionSettings;
 import com.ainvr.web.service.CatRecognitionService;
 import com.ainvr.web.service.FaceRecognitionService;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -135,6 +136,35 @@ public class RecognitionController {
             throw ApiException.conflict("识别模型正在下载中，请稍候");
         }
         return st;
+    }
+
+    /** 单独下载指定模型：model = yunet | sface | cat。 */
+    @PostMapping("/download-models/{model}")
+    public Map<String, Object> downloadModel(@PathVariable String model,
+                                             @RequestBody(required = false) DownloadRequest req) {
+        boolean force = req != null && Boolean.TRUE.equals(req.force());
+        String m = model == null ? "" : model.trim().toLowerCase(java.util.Locale.ROOT);
+        boolean started;
+        boolean running;
+        switch (m) {
+            case "yunet" -> {
+                started = faceRecognition.startYunetDownload(force);
+                running = Boolean.TRUE.equals(faceRecognition.status().get("yunetDownloading"));
+            }
+            case "sface" -> {
+                started = faceRecognition.startSfaceDownload(force);
+                running = Boolean.TRUE.equals(faceRecognition.status().get("sfaceDownloading"));
+            }
+            case "cat", "neko" -> {
+                started = catRecognition.startModelDownload(force);
+                running = Boolean.TRUE.equals(catRecognition.status().get("catDownloading"));
+            }
+            default -> throw ApiException.badRequest("model 仅支持 yunet / sface / cat");
+        }
+        if (!started && running) {
+            throw ApiException.conflict("该模型正在下载中，请稍候");
+        }
+        return mergedStatus();
     }
 
     private Map<String, Object> mergedStatus() {

@@ -72,6 +72,8 @@ class IdentityRecognitionWebTest {
                 "yunetReady", false, "sfaceReady", false,
                 "downloading", false, "modelsDir", dir.resolve("models").toString()));
         Mockito.when(face.startModelDownload(Mockito.anyBoolean())).thenReturn(false);
+        Mockito.when(face.startYunetDownload(Mockito.anyBoolean())).thenReturn(false);
+        Mockito.when(face.startSfaceDownload(Mockito.anyBoolean())).thenReturn(false);
         cat = Mockito.mock(CatRecognitionService.class);
         Mockito.when(cat.status()).thenAnswer(inv -> Map.of(
                 "catReady", false, "catDownloading", false,
@@ -154,6 +156,31 @@ class IdentityRecognitionWebTest {
                 .andExpect(status().isOk());
         Mockito.verify(face).startModelDownload(true);
         Mockito.verify(cat).startModelDownload(true);
+    }
+
+    @Test
+    void downloadSingleModelEndpointsAreSeparate() throws Exception {
+        Mockito.when(face.startYunetDownload(true)).thenReturn(true);
+        Mockito.when(face.startSfaceDownload(false)).thenReturn(true);
+        Mockito.when(cat.startModelDownload(true)).thenReturn(true);
+
+        recognitionMvc.perform(post("/api/ai/recognition/download-models/yunet")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"force\":true}"))
+                .andExpect(status().isOk());
+        Mockito.verify(face).startYunetDownload(true);
+        Mockito.verify(face, Mockito.never()).startSfaceDownload(true);
+
+        recognitionMvc.perform(post("/api/ai/recognition/download-models/sface"))
+                .andExpect(status().isOk());
+        Mockito.verify(face).startSfaceDownload(false);
+
+        recognitionMvc.perform(post("/api/ai/recognition/download-models/cat")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"force\":true}"))
+                .andExpect(status().isOk());
+        Mockito.verify(cat).startModelDownload(true);
+
+        recognitionMvc.perform(post("/api/ai/recognition/download-models/unknown"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
