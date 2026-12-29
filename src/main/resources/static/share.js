@@ -19,6 +19,20 @@
     var fullscreenRec = null;
     var fullscreenFirstFrameTimer = null;
     var evtSource = null;
+    var quality = document.getElementById('shareQuality');
+
+    function selectedQuality() {
+        return board && board.layout === 'single' ? quality.value : 'auto';
+    }
+
+    function changeQuality() {
+        var url = new URL(location.href);
+        if (quality.value === 'auto') url.searchParams.delete('quality');
+        else url.searchParams.set('quality', quality.value);
+        try { history.replaceState(history.state, '', url.href); } catch (error) {}
+        players.forEach(destroyPlayer);
+        render(board);
+    }
 
     function full(path) { return ROOT + path; }
 
@@ -68,16 +82,21 @@
         return null;
     }
     function startCompatImage(container, frameUrl) {
+        var profile = selectedQuality();
+        var suffix = profile === 'auto' ? '' : '?quality=' + profile;
         var img = document.createElement('img');
         img.className = 'cell-compat';
         img.alt = '实时画面（兼容模式）';
         container.appendChild(img);
         var tag = document.createElement('div');
         tag.className = 'compat-tag';
-        tag.textContent = '兼容画面 · 低帧率 / 无声音';
+        tag.textContent = profile === 'auto' ? '兼容画面 · 无声音' : '连接中 · 无声音';
         container.appendChild(tag);
         var n = 0, stopped = false, timer = null;
-        img.onload = function () { /* 重置失败计数由服务端的下一帧自然恢复 */ };
+        img.onload = function () {
+            if (img.naturalWidth) tag.textContent = img.naturalWidth + ' × ' + img.naturalHeight + ' · 无声音';
+            if (!streamUrl && !stopped) timer = setTimeout(tick, profile === 'smooth' ? 500 : 240);
+        };
         /* 第四十八轮：MJPEG 流优先（单连接推帧，网络抖动不再逐帧报错），断开回退轮询。
            frameUrl 形如 share/<token>/frame/<did>，把 /frame/ 换成 /frame-stream/ 即流端点。 */
         var streamUrl = frameUrl ? frameUrl.replace('/frame/', '/frame-stream/') : null;
@@ -85,28 +104,27 @@
             if (stopped) { return; }
             if (streamUrl) {
                 streamUrl = null; // 只回退一次，之后走单帧轮询
-                startPolling();
+                tick();
+            } else {
+                tag.textContent = '画面暂不可用，重试中';
+                timer = setTimeout(tick, 2000);
             }
         };
         if (streamUrl) {
-            img.src = full(streamUrl);
+            img.src = full(streamUrl) + suffix;
         } else {
-            startPolling();
-        }
-        function startPolling() {
-            if (timer || stopped) { return; }
             tick();
-            timer = setInterval(tick, 450);
         }
         function tick() {
             if (stopped) { return; }
-            img.src = full(frameUrl) + '?_=' + Date.now() + '_' + (++n);
+            img.src = full(frameUrl) + suffix + (suffix ? '&_=' : '?_=') + Date.now() + '_' + (++n);
         }
         return {
             stop: function () {
                 stopped = true;
-                clearInterval(timer);
+                clearTimeout(timer);
                 img.onload = img.onerror = null;
+                img.removeAttribute('src');
                 img.remove();
                 tag.remove();
             }
@@ -189,7 +207,7 @@
             showPlaceholder(cell, '设备离线', 'offline');
             return;
         }
-        if (wantsCompat() && s.frameUrl) {
+        if (s.frameUrl && (selectedQuality() !== 'auto' || wantsCompat())) {
             enterCompat(rec);
             return;
         }
@@ -276,6 +294,8 @@
     }
 
     function destroyPlayer(rec) {
+        rec.destroyed = true;
+        clearTimeout(rec.retryTimer);
         stopWatchdog(rec);
         clearFirstFrame(rec);
         if (rec.compat) { rec.compat.stop(); rec.compat = null; }
@@ -291,11 +311,14 @@
     }
 
     function scheduleRetry(rec) {
+        if (rec.destroyed || rec.compat || rec.retryTimer) return;
         rec.retries = (rec.retries || 0) + 1;
         // MSE 反复 fatal 时不再无限重试，直接落到兼容帧（外网分片异常的主要表现）
         if (rec.retries >= 3 && enterCompat(rec)) { return; }
         showPlaceholder(rec.cell, '取流失败，重试中…', 'error');
-        setTimeout(function () {
+        rec.retryTimer = setTimeout(function () {
+            rec.retryTimer = null;
+            if (rec.destroyed || rec.compat || !rec.online) return;
             if (rec.hls) {
                 try { rec.hls.destroy(); } catch (e) { /* 忽略 */ }
                 rec.hls = null;
@@ -421,6 +444,7 @@
     /* ===================== 事件切换（基于默认布局） ===================== */
 
     function applySwitch(did, expireAt) {
+        if (board.layout === 'single') return;
         /* 先还原旧事件，保证永远基于默认布局单次操作 */
         revertEvent();
 
@@ -650,26 +674,11 @@
                     if (cell) { startPlayer(cell, s); }
                     return;
                 }
-                if (rec.online !== s.online) {
-                    rec.online = s.online;
-                    if (s.online) {
-                        rec.hlsUrl = s.hlsUrl;
-                        attachHls(rec);
-                    } else {
-                        stopWatchdog(rec);
-                        if (rec.hls) {
-                            try { rec.hls.destroy(); } catch (e) { /* 忽略 */ }
-                            rec.hls = null;
-                        }
-                        rec.video.pause();
-                        showPlaceholder(rec.cell, '设备离线', 'offline');
-                    }
-                }
                 /* 事件进行中跳过 did 替换，避免破坏交换，待 end 后下个周期处理 */
-                if (!eventState && rec.did !== s.did) {
+                if (!eventState && (rec.did !== s.did || rec.online !== s.online)) {
                     destroyPlayer(rec);
                     var target = rec.cell;
-                    target.querySelector('.cell-bar').remove();
+                    target.textContent = '';
                     target.appendChild(buildBar(s));
                     startPlayer(target, s);
                 }
@@ -682,6 +691,8 @@
     /* ===================== 通用 ===================== */
 
     function fatal(msg) {
+        players.forEach(destroyPlayer);
+        document.getElementById('shareQualityControl').hidden = true;
         var boot = document.getElementById('boot');
         boot.textContent = msg;
         boot.hidden = false;
@@ -700,6 +711,12 @@
             // 用服务端生效的周期覆盖内置默认（pageReloadSec=0 表示关闭兜底重载）
             if (b.configPollSec > 0) { CONFIG_POLL_SEC = b.configPollSec; }
             PAGE_RELOAD_SEC = b.pageReloadSec > 0 ? b.pageReloadSec : 0;
+            if (b.layout === 'single') {
+                quality.value = new URLSearchParams(location.search).get('quality') || 'auto';
+                if (!quality.value) quality.value = 'auto';
+                quality.onchange = changeQuality;
+                document.getElementById('shareQualityControl').hidden = false;
+            }
             render(b);
             connectSSE();
 

@@ -22,11 +22,17 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -222,6 +228,47 @@ public class EventsController {
     @GetMapping("/events/stats")
     public Map<String, Object> stats() {
         return store.stats();
+    }
+
+    public record IdentityActivity(String identityId, String identityName, String kind, long lastSeenMs,
+                                   String deviceName, String did, int todayCount, int eventCount) {
+    }
+
+    @GetMapping("/events/identity-activity")
+    public Map<String, List<IdentityActivity>> identityActivity() {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate today = LocalDate.now(zone);
+        long start = today.atStartOfDay(zone).toInstant().toEpochMilli();
+        long end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+        Map<String, IdentityActivity> activity = new HashMap<>();
+        Set<String> counted = new HashSet<>();
+        for (AlarmEvent event : store.eventsWithDetections()) {
+            counted.clear();
+            boolean isToday = event.createdAt() >= start && event.createdAt() < end;
+            for (var detection : event.detections()) {
+                if (detection == null || !Boolean.TRUE.equals(detection.get("known"))) {
+                    continue;
+                }
+                String id = Objects.toString(detection.get("identityId"), "").trim();
+                if (id.isEmpty() || !counted.add(id)) {
+                    continue;
+                }
+                IdentityActivity previous = activity.get(id);
+                boolean latest = previous == null || event.createdAt() >= previous.lastSeenMs();
+                activity.put(id, new IdentityActivity(id,
+                        latest ? Objects.toString(detection.get("identityName"), "").trim() : previous.identityName(),
+                        latest ? Objects.toString(detection.get("identityKind"), "") : previous.kind(),
+                        latest ? event.createdAt() : previous.lastSeenMs(),
+                        latest ? event.deviceName() : previous.deviceName(),
+                        latest ? event.did() : previous.did(),
+                        (previous == null ? 0 : previous.todayCount()) + (isToday ? 1 : 0),
+                        previous == null ? 1 : previous.eventCount() + 1));
+            }
+        }
+        return Map.of("items", activity.values().stream()
+                .sorted(Comparator.comparingLong(IdentityActivity::lastSeenMs).reversed()
+                        .thenComparing(IdentityActivity::identityId))
+                .toList());
     }
 
     /**

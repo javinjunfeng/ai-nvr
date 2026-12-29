@@ -24,11 +24,46 @@ class StaticAssetContractTest {
     }
 
     @Test
+    void singleCameraSharesExposeTheSameQualityChoicesAsPreview() throws Exception {
+        String html = resource("index.html");
+        String share = resource("share.html");
+        assertTrue(share.contains("share.js?v=28") && share.contains("share.css?v=28"));
+        String previewChoices = html.substring(html.indexOf("id=\"liveShareQuality\""));
+        previewChoices = previewChoices.substring(0, previewChoices.indexOf("</select>"));
+        for (String mode : java.util.List.of("auto", "ultra", "high", "standard", "smooth")) {
+            String option = "value=\"" + mode + "\"";
+            assertTrue(previewChoices.contains(option) && share.contains(option), mode);
+        }
+        String playback = resource("share.js");
+        assertTrue(playback.contains("full(streamUrl) + suffix"));
+        assertTrue(playback.contains("full(frameUrl) + suffix"));
+    }
+
+    @Test
+    void annotationAndIdentityTestsAreAvailableWithoutRecordingEvents() throws Exception {
+        String html = resource("index.html");
+        int app = html.indexOf("app.js?v=129");
+        for (String file : java.util.List.of("annotations.js", "identity-test.js")) {
+            int script = html.indexOf(file + "?v=128");
+            assertTrue(script >= 0 && script < app, file);
+            assertTrue(resource(file).contains("createEvent: false"), file);
+        }
+        for (String id : java.util.List.of("previewAiEnabled", "previewAiScan", "evSnapshotBoxes",
+                "identityTestFile", "identityTestCapture", "identityActivity")) {
+            assertTrue(html.contains("id=\"" + id + "\""), id);
+        }
+        String js = resource("app.js");
+        assertTrue(js.contains("snapshotBoxes.show(e.detections, e.type)"));
+        assertTrue(js.contains("api/events/identity-activity"));
+        assertTrue(js.contains("identityTest.close()") && js.contains("previewAi.stop()"));
+    }
+
+    @Test
     void presenceControlsAndEventTypesArePackaged() throws Exception {
         String html = resource("index.html");
         String js = resource("presence.js");
-        assertTrue(html.contains("style.css?v=127"));
-        assertTrue(html.contains("presence.js?v=126") && html.indexOf("presence.js") < html.indexOf("app.js?v=126"));
+        assertTrue(html.contains("style.css?v=129"));
+        assertTrue(html.contains("presence.js?v=126") && html.indexOf("presence.js") < html.indexOf("app.js?v=129"));
         for (String field : java.util.List.of("setStationaryEnabled", "setLoiteringEnabled", "setStationarySec",
                 "setLoiteringSec", "setPresenceSampleSec", "setPresenceAllDids", "setPresenceDids", "btnSavePresence")) {
             assertTrue(html.contains("id=\"" + field + "\"") && js.contains("$('" + field + "')"), field);
@@ -48,7 +83,8 @@ class StaticAssetContractTest {
         String css = resource("style.css");
         for (String module : java.util.List.of("api.js", "format.js", "dashboard.js")) {
             assertFalse(resource(module).isBlank());
-            assertTrue(html.indexOf(module + "?v=125") >= 0 && html.indexOf(module) < html.indexOf("app.js?v=126"));
+            String version = module.equals("api.js") ? "?v=129" : "?v=125";
+            assertTrue(html.indexOf(module + version) >= 0 && html.indexOf(module) < html.indexOf("app.js?v=129"));
         }
 
         assertTrue(html.contains("btnPreviewBack"), "预览弹层缺少应用内返回按钮");

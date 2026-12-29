@@ -1,6 +1,12 @@
 package com.ainvr.codec;
 
+import com.ainvr.hub.CameraConnector;
+import com.ainvr.hub.StreamHub;
+import com.ainvr.hub.StreamSink;
 import com.ainvr.miss.MissPacket;
+import com.ainvr.model.CameraDevice;
+import com.ainvr.web.service.LiveFrameService;
+import com.ainvr.web.service.LiveFrameService.Quality;
 import org.bytedeco.ffmpeg.avcodec.AVCodec;
 import org.bytedeco.ffmpeg.avcodec.AVCodecContext;
 import org.bytedeco.ffmpeg.avcodec.AVPacket;
@@ -10,7 +16,11 @@ import org.bytedeco.ffmpeg.avutil.AVRational;
 import org.bytedeco.javacpp.BytePointer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -34,7 +44,9 @@ import static org.bytedeco.ffmpeg.global.avutil.av_frame_alloc;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_free;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_get_buffer;
 import static org.bytedeco.ffmpeg.global.avutil.av_frame_make_writable;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -60,6 +72,85 @@ class LiveFrameDecoderTest {
             natives = false;
         }
         assumeTrue(natives, "本机未加载 FFmpeg 原生库，跳过兼容画面多帧测试");
+    }
+
+    private static LiveFrameService sharedSource(StreamHub hub, int width, int height) {
+        List<byte[]> packets = encodeH264AnnexB(width, height, 1);
+        assumeTrue(!packets.isEmpty(), "本机无可用 H.264 编码器");
+        MissPacket packet = new MissPacket(4, 0, 0, 0, packets.get(0));
+        CameraConnector connector = Mockito.mock(CameraConnector.class);
+        Mockito.when(connector.findDevice("camera"))
+                .thenReturn(new CameraDevice("camera", "前门", "test", null, null, true));
+        Mockito.doAnswer(invocation -> {
+            StreamSink sink = invocation.getArgument(3);
+            sink.onReset(1);
+            sink.onPacket(packet, 1);
+            return null;
+        }).when(hub).subscribe(Mockito.eq("camera"), Mockito.eq("test"), Mockito.any(), Mockito.any());
+        return new LiveFrameService(hub, connector);
+    }
+
+    @Test
+    void ultraCapsWideSourcesAt3840PreservingAspectRatio() throws Exception {
+        LiveFrameService service = sharedSource(Mockito.mock(StreamHub.class), 4096, 512);
+        try {
+            assertSize(service.frame("camera", Quality.ULTRA), 3840, 480);
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void sharedProfilesUseOneCachePerCameraAndQuality() throws Exception {
+        StreamHub hub = Mockito.mock(StreamHub.class);
+        LiveFrameService service = sharedSource(hub, 2048, 1152);
+        try {
+            byte[] standard = service.frame("camera");
+            byte[] ultra = service.frame("camera", Quality.ULTRA);
+            byte[] high = service.frame("camera", Quality.HIGH);
+            byte[] smooth = service.frame("camera", Quality.SMOOTH);
+            assertSize(standard, 1280, 720);
+            assertSize(ultra, 2048, 1152);
+            assertSize(high, 1920, 1080);
+            assertSize(smooth, 640, 360);
+            assertSame(standard, service.frame("camera", Quality.STANDARD));
+            assertSame(ultra, service.frame("camera", Quality.ULTRA));
+            assertSame(high, service.frame("camera", Quality.HIGH));
+            assertSame(smooth, service.frame("camera", Quality.SMOOTH));
+            assertEquals(4, service.activeSources());
+            assertEquals(200L, Quality.ULTRA.intervalMs());
+            assertEquals(500L, Quality.SMOOTH.intervalMs());
+        } finally {
+            service.shutdown();
+        }
+        assertEquals(0, service.activeSources());
+        Mockito.verify(hub, Mockito.times(4)).unsubscribe(Mockito.eq("camera"), Mockito.any());
+    }
+
+    @Test
+    void smoothCompressesWithoutUpscalingSmallSources() throws Exception {
+        List<byte[]> packets = encodeH264AnnexB(WIDTH, HEIGHT, 1);
+        assumeTrue(!packets.isEmpty(), "本机无可用 H.264 编码器");
+        MissPacket packet = new MissPacket(4, 0, 0, 0, packets.get(0));
+        LiveFrameDecoder high = new LiveFrameDecoder(200, 1920, 2);
+        LiveFrameDecoder smooth = new LiveFrameDecoder(500, 640, 5);
+        try {
+            byte[] full = high.accept(packet);
+            byte[] compressed = smooth.accept(packet);
+            assertSize(full, WIDTH, HEIGHT);
+            assertSize(compressed, WIDTH, HEIGHT);
+            assertTrue(compressed.length < full.length);
+        } finally {
+            high.close();
+            smooth.close();
+        }
+    }
+
+    private static void assertSize(byte[] jpeg, int width, int height) throws Exception {
+        assertNotNull(jpeg);
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(jpeg));
+        assertEquals(width, image.getWidth());
+        assertEquals(height, image.getHeight());
     }
 
     @Test

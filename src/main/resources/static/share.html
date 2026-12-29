@@ -17,6 +17,15 @@
 
 <!-- 大屏网格容器 -->
 <div id="board" class="board" hidden></div>
+<label id="shareQualityControl" hidden>画质
+    <select id="shareQuality" aria-label="播放画质">
+        <option value="auto">自动</option>
+        <option value="ultra">超清 · 3840 宽</option>
+        <option value="high">高清 · 1920 宽</option>
+        <option value="standard">标准 · 1280 宽</option>
+        <option value="smooth">省流 · 640 宽</option>
+    </select>
+</label>
 <!-- 事件全屏覆盖层（M3 启用） -->
 <div id="fullscreenLayer" class="fullscreen-layer" hidden></div>
 <!-- 顶部状态条 -->
@@ -35,7 +44,7 @@
 
     var link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = root + 'share.css?v=27';
+    link.href = root + 'share.css?v=28';
     document.head.appendChild(link);
 
     function load(src) {
@@ -51,7 +60,7 @@
     load('vendor/hls.min.js').then(function () {
         return load('watchdog.js?v=27');
     }).then(function () {
-        return load('share.js?v=27');
+        return load('share.js?v=28');
     }).catch(function () {
         document.getElementById('boot').textContent = '资源加载失败，将自动重试…';
         setTimeout(function () { location.reload(); }, 5000);

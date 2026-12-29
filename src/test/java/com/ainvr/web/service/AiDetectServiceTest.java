@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -37,6 +38,36 @@ class AiDetectServiceTest {
 
     private static final Path REPO_MODEL =
             Path.of("models", "ssd_mobilenet_v1_10.onnx");
+
+    @Test
+    void cannotBindOutsideOrAmbiguousFacesToTrackedPeople() {
+        var person = new LinkedHashMap<String, Object>(Map.of("type", "person", "box", List.of(0, 0, 1, 0.5)));
+        var overlapping = new LinkedHashMap<String, Object>(Map.of("type", "person", "box", List.of(0, 0.2, 1, 0.8)));
+        var outside = new FaceRecognitionService.FaceMatch(85, 20, 10, 10, 0.95f, 100, 100, true, "x", "甲", 0.81, 0.3);
+        var inside = new FaceRecognitionService.FaceMatch(25, 20, 10, 10, 0.95f, 100, 100, true, "y", "乙", 0.85, 0.3);
+        var second = new FaceRecognitionService.FaceMatch(5, 20, 10, 10, 0.95f, 100, 100, true, "z", "丙", 0.8, 0.3);
+        List<Map<String, Object>> people = new ArrayList<>(List.of(person, overlapping));
+        AiDetectService.mergeFaces(people, List.of(outside, inside), false);
+        assertTrue(EventIdentities.list(people).isEmpty());
+        AiDetectService.mergeFaces(List.of(person), List.of(inside, second), false);
+        assertTrue(EventIdentities.list(people).isEmpty());
+        AiDetectService.mergeFaces(people, List.of(outside), true);
+        assertEquals(3, people.size());
+        assertEquals("face", people.get(2).get("label"));
+        assertEquals("甲", people.get(2).get("identityName"));
+        assertTrue(EventIdentities.list(people.subList(0, 2)).isEmpty());
+    }
+
+    @Test
+    void catMatchesUseTheirOwnBoxEvenWhenAnotherBoxIsInvalidOrSkipped() {
+        Map<String, Object> invalid = Map.of("type", "pet", "label", "cat");
+        var first = new LinkedHashMap<String, Object>(Map.of("type", "pet", "label", "cat", "box", List.of(0, 0, 1, 0.5)));
+        var second = new LinkedHashMap<String, Object>(Map.of("type", "pet", "label", "cat", "box", List.of(0, 0.5, 1, 1)));
+        var match = new CatRecognitionService.CatMatch(0, 0.5f, 1, 1, true, "cat1", "花花", 0.89, 0.1);
+        AiDetectService.mergeCats(List.of(invalid, first, second), List.of(match));
+        assertTrue(EventIdentities.list(List.of(invalid, first)).isEmpty());
+        assertEquals("花花", second.get("identityName"));
+    }
 
     @Test
     void mergesReplacePendingWorkAndStaleResultsAreIgnoredUnderLoad() throws Exception {

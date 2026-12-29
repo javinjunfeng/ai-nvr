@@ -2,6 +2,7 @@ package com.ainvr.web.api;
 
 import com.ainvr.model.ShareBoard;
 import com.ainvr.web.service.LiveFrameService;
+import com.ainvr.web.service.LiveFrameService.Quality;
 import com.ainvr.web.service.SessionHolder;
 import com.ainvr.web.service.ShareBoardService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -11,6 +12,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
@@ -50,8 +52,6 @@ public class LiveFrameController {
     private static final String MJPEG_BOUNDARY = "ainvrframe";
     /** 单条流最长持续时间：超时后正常收尾，前端经 onerror 自动重建（防僵尸连接）。 */
     private static final long STREAM_MAX_MS = 30 * 60_000L;
-    /** 推帧节奏（与 LiveFrameService 节流一致，5fps）。 */
-    private static final long STREAM_INTERVAL_MS = 200L;
 
     private final LiveFrameService frames;
     private final SessionHolder session;
@@ -75,13 +75,18 @@ public class LiveFrameController {
 
     @GetMapping("/share/{token}/frame/{did}")
     public void sharedFrame(@PathVariable String token, @PathVariable String did,
+                            @RequestParam(defaultValue = "standard") String quality,
                             HttpServletResponse resp) throws Exception {
-        ShareBoard b = boards.resolveByToken(token);
-        if (b == null || b.cameras == null || !b.cameras.contains(did)) {
+        if (!sharedAccess(token, did)) {
             resp.sendError(HttpServletResponse.SC_GONE);
             return;
         }
-        writeJpeg(frames.frame(did), resp);
+        byte[] jpeg = currentFrame(did, parseQuality(quality));
+        if (!sharedAccess(token, did)) {
+            resp.sendError(HttpServletResponse.SC_GONE);
+            return;
+        }
+        writeJpeg(jpeg, resp);
     }
 
     /** 登录态页面使用的 MJPEG 流（第四十八轮）。 */
@@ -90,31 +95,45 @@ public class LiveFrameController {
         if (!session.isLoggedIn()) {
             throw new ApiException(410, "米家账号未登录");
         }
-        return mjpegStream(did, "api");
+        return mjpegStream(did, Quality.STANDARD, null);
     }
 
     /** 免鉴权共享页使用的 MJPEG 流（第四十八轮），授权口径与单帧端点一致。 */
     @GetMapping("/share/{token}/frame-stream/{did}")
     public ResponseEntity<StreamingResponseBody> sharedFrameStream(
-            @PathVariable String token, @PathVariable String did) {
-        ShareBoard b = boards.resolveByToken(token);
-        if (b == null || b.cameras == null || !b.cameras.contains(did)) {
-            resp404();
-            return null;
+            @PathVariable String token, @PathVariable String did,
+            @RequestParam(defaultValue = "standard") String quality) {
+        if (!sharedAccess(token, did)) {
+            throw new ApiException(404, "共享看板不存在或未包含该摄像头");
         }
-        return mjpegStream(did, "share");
+        return mjpegStream(did, parseQuality(quality), token);
     }
 
-    private void resp404() {
-        throw new ApiException(404, "共享看板不存在或未包含该摄像头");
+    private boolean sharedAccess(String token, String did) {
+        ShareBoard board = boards.resolveByToken(token);
+        return board != null && board.cameras != null && board.cameras.contains(did);
     }
 
-    private ResponseEntity<StreamingResponseBody> mjpegStream(String did, String channel) {
+    private static Quality parseQuality(String quality) {
+        return switch (quality) {
+            case "ultra" -> Quality.ULTRA;
+            case "high" -> Quality.HIGH;
+            case "standard" -> Quality.STANDARD;
+            case "smooth" -> Quality.SMOOTH;
+            default -> throw ApiException.badRequest("画质仅支持 ultra、high、standard、smooth");
+        };
+    }
+
+    private byte[] currentFrame(String did, Quality quality) {
+        return quality == Quality.STANDARD ? frames.frame(did) : frames.frame(did, quality);
+    }
+
+    private ResponseEntity<StreamingResponseBody> mjpegStream(String did, Quality quality, String token) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(
                         "multipart/x-mixed-replace; boundary=" + MJPEG_BOUNDARY))
                 .header("Cache-Control", "no-store")
-                .body(streamBody(did, channel));
+                .body(streamBody(did, quality, token));
     }
 
     /**
@@ -124,25 +143,35 @@ public class LiveFrameController {
      * 异常直接结束流（前端 onerror → 回退单帧轮询）；客户端断开（模态关闭 / 页面离开）
      * 时写出抛 {@link ClientAbortException}，同样正常收尾并记录会话统计。</p>
      */
-    private StreamingResponseBody streamBody(String did, String channel) {
+    private StreamingResponseBody streamBody(String did, Quality quality, String token) {
+        String channel = token == null ? "api" : "share";
         long startAt = System.currentTimeMillis();
         AtomicLong sent = new AtomicLong();
-        log.info("兼容画面流开始 did={} channel={}", did, channel);
+        log.info("兼容画面流开始 did={} channel={} quality={}", did, channel, quality);
         return out -> {
             String endReason = "max-duration";
             byte[] last = null;
             try {
                 long deadline = startAt + STREAM_MAX_MS;
                 long lastStatAt = startAt;
+                long lastAccessCheck = startAt;
                 int statIters = 0;
                 int statParts = 0;
                 long statMaxGapMs = 0;
                 long statMaxWriteMs = 0;
                 while (System.currentTimeMillis() < deadline) {
                     long t0 = System.currentTimeMillis();
-                    byte[] jpeg = frames.frame(did);
+                    byte[] jpeg = currentFrame(did, quality);
                     long t1 = System.currentTimeMillis();
-                    if (jpeg != null && jpeg != last) {
+                    boolean newFrame = jpeg != null && jpeg != last;
+                    if (token != null && (newFrame || t1 - lastAccessCheck >= 1000L)) {
+                        if (!sharedAccess(token, did)) {
+                            endReason = "share-unavailable";
+                            break;
+                        }
+                        lastAccessCheck = t1;
+                    }
+                    if (newFrame) {
                         writePart(out, jpeg);
                         out.flush();
                         last = jpeg;
@@ -151,7 +180,7 @@ public class LiveFrameController {
                         long t2 = System.currentTimeMillis();
                         statMaxWriteMs = Math.max(statMaxWriteMs, t2 - t1);
                         // 出新帧后按节流节奏间隔（≈编码出帧周期）；固定 sleep 会与编码出帧相位锁步
-                        Thread.sleep(STREAM_INTERVAL_MS - 80);
+                        Thread.sleep(quality.intervalMs() - 80);
                     } else {
                         Thread.sleep(20); // 未出新帧，短轮询紧跟编码器节奏
                     }

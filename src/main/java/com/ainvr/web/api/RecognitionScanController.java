@@ -1,11 +1,11 @@
 package com.ainvr.web.api;
 
-import com.ainvr.store.EventStore;
 import com.ainvr.web.service.RecognitionScanService;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Base64;
@@ -36,25 +36,28 @@ public class RecognitionScanController {
 
     @PostMapping("/scan/{did}")
     public Map<String, Object> scanDevice(@PathVariable String did,
+                                          @RequestParam(name = "createEvent", defaultValue = "true") boolean createEvent,
+                                          @RequestParam(name = "includeImage", defaultValue = "false") boolean includeImage,
                                           @RequestBody(required = false) ScanRequest req) {
-        boolean createEvent = req == null || req.createEvent() == null || req.createEvent();
-        boolean highRes = req == null || req.highRes() == null || req.highRes();
-        return scanService.scanDevice(did, createEvent, highRes);
+        boolean save = createEvent && (req == null || !Boolean.FALSE.equals(req.createEvent()));
+        boolean highRes = req == null || !Boolean.FALSE.equals(req.highRes());
+        return scanService.scanDevice(did, save, highRes, includeImage);
     }
 
     @PostMapping("/scan")
-    public Map<String, Object> scan(@RequestBody(required = false) ScanRequest req) {
+    public Map<String, Object> scan(@RequestParam(name = "createEvent", defaultValue = "true") boolean createEvent,
+                                    @RequestParam(name = "includeImage", defaultValue = "false") boolean includeImage,
+                                    @RequestBody(required = false) ScanRequest req) {
         if (req == null) {
             throw ApiException.badRequest("请提供 did 或 imageBase64");
         }
-        boolean createEvent = req.createEvent() == null || req.createEvent();
         if (req.imageBase64() != null && !req.imageBase64().isBlank()) {
             byte[] jpeg = decodeBase64(req.imageBase64());
-            return scanService.scanImage(jpeg, req.did(), req.deviceName(), createEvent, false);
+            boolean save = createEvent && !Boolean.FALSE.equals(req.createEvent());
+            return scanService.scanImage(jpeg, req.did(), req.deviceName(), save, false);
         }
         if (req.did() != null && !req.did().isBlank()) {
-            boolean highRes = req.highRes() == null || req.highRes();
-            return scanService.scanDevice(req.did(), createEvent, highRes);
+            return scanDevice(req.did(), createEvent, includeImage, req);
         }
         throw ApiException.badRequest("请提供 did 或 imageBase64");
     }
@@ -66,7 +69,7 @@ public class RecognitionScanController {
             s = s.substring(comma + 1);
         }
         try {
-            byte[] out = Base64.getMimeDecoder().decode(s);
+            byte[] out = Base64.getDecoder().decode(s.replaceAll("\\s+", ""));
             if (out.length == 0) {
                 throw new IllegalArgumentException("empty");
             }

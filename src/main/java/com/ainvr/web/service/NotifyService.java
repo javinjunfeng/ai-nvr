@@ -116,8 +116,9 @@ public class NotifyService {
             return null;
         }
         String identitySummary = EventIdentities.summary(e);
+        String suffix = "（" + identitySummary + "）";
         String subject = "[aiNVR] " + e.deviceName() + "：" + e.title()
-                + (identitySummary.isBlank() ? "" : "（" + identitySummary + "）");
+                + (identitySummary.isBlank() || e.title().endsWith(suffix) ? "" : suffix);
         String body = renderBody(e);
         StringBuilder results = new StringBuilder();
 

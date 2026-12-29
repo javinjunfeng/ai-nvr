@@ -85,7 +85,6 @@ window.createAinvrApi = function (state, noteErr, scheduleGateRelock) {
         var ct = res.headers.get('content-type') || '';
         if (ct.indexOf('application/json') >= 0) {
             var data = await res.json();
-            if (data && typeof data === 'object' && data.token) { setToken(data.token); }
             if (!res.ok) {
                 var msg = data.error || ('请求失败 HTTP ' + res.status);
                 var err = new Error(msg);
@@ -96,6 +95,10 @@ window.createAinvrApi = function (state, noteErr, scheduleGateRelock) {
                 if (res.status === 401 && data.code === 'ACCESS_LOCKED' && !opts.noRelock) { scheduleGateRelock(); }
                 noteErr(path + ' → HTTP ' + res.status + ' ' + msg);
                 throw err;
+            }
+            if (/^api\/access\/(status|setup|unlock|reauth|lock)$/.test(path)
+                    && data && typeof data.token === 'string' && data.token) {
+                setToken(data.token);
             }
             return data;
         }

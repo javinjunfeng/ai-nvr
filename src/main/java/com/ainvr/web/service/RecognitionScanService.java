@@ -14,7 +14,9 @@ import org.springframework.stereotype.Service;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -119,6 +121,10 @@ public class RecognitionScanService {
 
     /** 对指定摄像头取一帧并识别。highRes=true 时用全分辨率实时截帧（较慢），否则用缓存帧。 */
     public Map<String, Object> scanDevice(String did, boolean createEvent, boolean highRes) {
+        return scanDevice(did, createEvent, highRes, false);
+    }
+
+    public Map<String, Object> scanDevice(String did, boolean createEvent, boolean highRes, boolean includeImage) {
         if (did == null || did.isBlank()) {
             throw ApiException.badRequest("请提供摄像头 did");
         }
@@ -133,36 +139,50 @@ public class RecognitionScanService {
         if (jpeg == null || jpeg.length == 0) {
             throw new ApiException(503, "未能获取摄像头画面");
         }
-        return scanImage(jpeg, d.did(), d.name(), createEvent, false);
+        Map<String, Object> result = recognize(jpeg, d.did(), d.name(), createEvent, false, true);
+        if (includeImage) {
+            result.put("imageBase64", Base64.getEncoder().encodeToString(jpeg));
+        }
+        return result;
     }
 
     /** 对外部传入图片做识别（不依赖设备在线）。 */
     public Map<String, Object> scanImage(byte[] jpeg, String did, String deviceName,
                                          boolean createEvent, boolean scheduled) {
+        return recognize(jpeg, did, deviceName, createEvent, scheduled, false);
+    }
+
+    private Map<String, Object> recognize(byte[] jpeg, String did, String deviceName,
+                                          boolean createEvent, boolean scheduled, boolean camera) {
         if (jpeg == null || jpeg.length == 0) {
             throw ApiException.badRequest("图片内容为空");
         }
         String didVal = did == null || did.isBlank() ? "external" : did.trim();
         String nameVal = deviceName == null || deviceName.isBlank() ? didVal : deviceName.trim();
+        int width;
+        int height;
+        try {
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(jpeg));
+            if (image == null) {
+                throw new IOException();
+            }
+            width = image.getWidth();
+            height = image.getHeight();
+        } catch (IOException | IllegalArgumentException error) {
+            throw camera ? new ApiException(503, "摄像头画面无法解码，请重新截帧")
+                    : ApiException.badRequest("图片格式不支持或内容损坏");
+        }
         List<Map<String, Object>> detections;
         try {
             detections = new ArrayList<>(aiDetectService.detectAndRecognize(jpeg));
-        } catch (Throwable t) {
-            throw new ApiException(500, "识别失败：" + (t.getMessage() == null ? t.toString() : t.getMessage()));
+        } catch (ApiException error) {
+            throw error;
+        } catch (Exception error) {
+            log.warn("身份识别失败 did={}：{}", didVal, error.toString());
+            throw new ApiException(500, "识别失败，请检查模型是否可用");
         }
         var items = EventIdentities.list(detections);
         String summary = EventIdentities.summary(detections);
-        int width = 0;
-        int height = 0;
-        try {
-            BufferedImage img = ImageIO.read(new ByteArrayInputStream(jpeg));
-            if (img != null) {
-                width = img.getWidth();
-                height = img.getHeight();
-            }
-        } catch (Exception ignore) {
-            // 尺寸仅用于展示，读取失败不影响识别结果
-        }
 
         Long eventId = null;
         boolean deduped = false;

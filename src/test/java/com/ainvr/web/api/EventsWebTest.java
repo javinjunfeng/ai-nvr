@@ -10,8 +10,13 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -136,6 +141,55 @@ class EventsWebTest {
         mvc.perform(get("/api/events").param("sort", "time_asc"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.list[0].id").value(1));
+    }
+
+    @Test
+    void identityActivityOnlyCountsRetainedKnownIdentitiesOncePerEvent() throws Exception {
+        var event = store.add("front", "前门", "person", "info", "多人", 0.9, null, List.of(
+                Map.of("identityId", "id1", "identityName", "爸爸", "identityKind", "person", "known", true),
+                Map.of("identityId", "id1", "identityName", "旧名", "identityKind", "person", "known", true),
+                Map.of("identityId", " ", "identityName", "空编号", "known", true),
+                Map.of("identityId", "id2", "identityName", "陌生人", "known", false)));
+        mvc.perform(get("/api/events/identity-activity"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].identityId").value("id1"))
+                .andExpect(jsonPath("$.items[0].identityName").value("爸爸"))
+                .andExpect(jsonPath("$.items[0].kind").value("person"))
+                .andExpect(jsonPath("$.items[0].eventCount").value(1));
+        store.delete(event.id());
+        mvc.perform(get("/api/events/identity-activity"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty());
+    }
+
+    @Test
+    void identityActivityUsesLocalDayAndLatestCameraRegardlessOfEventOrder() throws Exception {
+        ZoneId zone = ZoneId.systemDefault();
+        long midnight = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli();
+        Map<String, Object> cat = Map.of("identityId", "cat", "identityName", "咪咪",
+                "identityKind", "cat", "known", true);
+        Map<String, Object> person = Map.of("identityId", "id1", "identityName", "爸爸",
+                "identityKind", "person", "known", true);
+        EventStore history = mock(EventStore.class);
+        when(history.eventsWithDetections()).thenReturn(List.of(
+                new EventStore.AlarmEvent(1, "d2", "客厅", "pet", "info", "今天", 0.9, "", midnight,
+                        true, midnight, List.of(cat), 3),
+                new EventStore.AlarmEvent(2, "d1", "前门", "person", "info", "昨天", 0.8, "", midnight - 1,
+                        false, null, List.of(cat, person), 0)));
+        MockMvc historyMvc = MockMvcBuilders.standaloneSetup(new EventsController(history, null, clipStore)).build();
+        historyMvc.perform(get("/api/events/identity-activity"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].identityId").value("cat"))
+                .andExpect(jsonPath("$.items[0].lastSeenMs").value(midnight))
+                .andExpect(jsonPath("$.items[0].deviceName").value("客厅"))
+                .andExpect(jsonPath("$.items[0].did").value("d2"))
+                .andExpect(jsonPath("$.items[0].todayCount").value(1))
+                .andExpect(jsonPath("$.items[0].eventCount").value(2))
+                .andExpect(jsonPath("$.items[1].identityId").value("id1"))
+                .andExpect(jsonPath("$.items[1].todayCount").value(0))
+                .andExpect(jsonPath("$.items[1].eventCount").value(1));
     }
 
     @Test

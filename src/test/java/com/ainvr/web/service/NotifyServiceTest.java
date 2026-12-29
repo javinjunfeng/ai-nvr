@@ -174,6 +174,18 @@ class NotifyServiceTest {
     // ===================== 邮件 =====================
 
     @Test
+    void mailSubjectDoesNotRepeatIdentityAlreadyInPresenceTitle() {
+        SmtpMailer mailer = Mockito.mock(SmtpMailer.class);
+        NotifyService notifier = new NotifyService(settings, events, mailer, true);
+        var config = cfg(new NotificationSettings(true, List.of(), "", "",
+                true, "smtp.example.com", 465, true, "u", "p", "", "me@example.com"));
+        var event = events.add("did", "门口", "stationary", "warn", "人员静止 10 秒（陌生人）",
+                0.95, null, List.of(Map.of("identityName", "陌生人")));
+        assertEquals("mail=OK", notifier.deliver(config, event));
+        Mockito.verify(mailer).send(Mockito.eq(config), Mockito.eq("[aiNVR] 门口：人员静止 10 秒（陌生人）"), Mockito.anyString());
+    }
+
+    @Test
     void mailChannelRetriesThenReports() {
         // 假 mailer：前两次失败、第三次成功
         SmtpMailer flaky = new SmtpMailer() {

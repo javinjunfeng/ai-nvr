@@ -33,7 +33,8 @@ class StaticJsContractTest {
 
     private static final Path STATIC = Path.of("src/main/resources/static");
     private static final List<String> JS_FILES = List.of(
-            "api.js", "format.js", "dashboard.js", "presence.js", "app.js", "share.js", "watchdog.js");
+            "api.js", "format.js", "dashboard.js", "presence.js", "annotations.js", "identity-test.js",
+            "app.js", "share.js", "watchdog.js");
     /** script 标签引入的全局（vendor/hls.min.js、watchdog.js），TS2304 白名单。 */
     private static final List<String> SCRIPT_GLOBALS = List.of("Hls", "Watchdog", "MP4Box");
 

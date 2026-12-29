@@ -703,6 +703,12 @@ public class EventStore {
         return Optional.ofNullable(events.get(id));
     }
 
+    public synchronized List<AlarmEvent> eventsWithDetections() {
+        return events.values().stream()
+                .filter(event -> event.detections() != null && !event.detections().isEmpty())
+                .toList();
+    }
+
     /** 当前事件 id 快照（供片段垃圾回收判断孤儿）。 */
     public synchronized java.util.Set<Long> ids() {
         return new java.util.HashSet<>(events.keySet());

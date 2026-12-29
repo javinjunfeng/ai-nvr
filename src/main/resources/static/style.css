@@ -431,6 +431,14 @@ button.net.sleep:hover { filter: brightness(1.15); }
     background: var(--input-bg); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 8px; }
 .video-wrap { position: relative; background: #000; aspect-ratio: 16/9; display: flex; align-items: center; justify-content: center; }
 .video-wrap video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.preview-annotations { display: flex; flex: none; align-items: center; gap: 10px; padding: 6px 12px; background: var(--panel-2); }
+.preview-annotations .ev-switch { flex: none; margin: 0; }
+.preview-annotations .btn { flex: none; min-height: 32px; }
+#previewAiStatus { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); line-height: 1.35; }
+#evSnapshotStage { position: relative; overflow: hidden; flex: none; }
+.ai-box-layer { position: absolute; z-index: 2; pointer-events: none; overflow: hidden; }
+.ai-box { position: absolute; border: 2px solid var(--box-color); border-radius: 3px; box-shadow: 0 0 2px #0009; }
+.ai-box-label { position: absolute; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 600 12px/20px system-ui, sans-serif; padding: 0 5px; color: white; background: var(--box-color); border-radius: 3px; }
 /* v2.3.1 第四十二轮：WebCodecs+canvas 直解画面——与 video 同位同缩放，系统播放器无从接管 */
 .stage-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
 .video-wrap .stage-canvas[hidden] { display: none; }
@@ -637,6 +645,27 @@ button.net.sleep:hover { filter: brightness(1.15); }
 .rec-model-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .rec-model-card input[type="text"] { width: 100%; min-width: 0; }
 .rec-model-actions { display: flex; gap: 8px; margin-top: 2px; }
+.identity-dialog { width: min(740px, 96vw); }
+.identity-dialog #identityNewName { flex-basis: 180px; }
+.identity-test { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.identity-test summary { font-weight: 600; cursor: pointer; }
+#identityActivity { margin-bottom: 12px; font-size: 13px; }
+.activity-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 8px; max-height: 40vh; overflow: auto; }
+.activity-list .btn { display: grid; gap: 5px; text-align: left; justify-content: stretch; white-space: normal; overflow-wrap: anywhere; }
+.identity-activity { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; overflow-wrap: anywhere; }
+.identity-test-controls, .identity-test-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.identity-test-controls select { min-width: 0; flex: 1 1 160px; max-width: 100%; }
+.identity-test-feedback { margin-top: 10px; justify-content: space-between; }
+.identity-test-feedback span { overflow-wrap: anywhere; }
+.identity-test-preview { position: relative; margin-top: 8px; background: #000; border-radius: 8px; overflow: hidden; }
+.identity-test-preview img { display: block; width: 100%; max-height: 40vh; object-fit: contain; }
+.identity-test-results { margin: 0; padding: 0; list-style: none; }
+.identity-test-results li { margin-top: 8px; overflow-wrap: anywhere; font-size: 13px; }
+@media (max-width: 520px) {
+    .identity-test-controls > * { flex-grow: 1; min-height: 40px; }
+    .identity-test-controls select { flex-basis: 55%; }
+    .identity-test-controls #identityTestUpload { flex-basis: 100%; }
+}
 .identity-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; max-height: 38vh; overflow: auto; }
 .identity-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .identity-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -929,6 +958,7 @@ button.net.sleep:hover { filter: brightness(1.15); }
     font-size: 11px; padding: 4px 10px; border-radius: 999px; pointer-events: none;
     color: #e6edf3; background: rgba(15, 23, 42, .78);
     border: 1px solid rgba(148, 163, 184, .3); }
+#liveShareQuality { height: 32px; min-width: 0; max-width: 132px; font-size: 12px; color: var(--ink); background: var(--input-bg); border: 1px solid var(--line-strong); border-radius: 7px; }
 .preview-foot .share-line { display: flex; align-items: center; gap: 8px;
     flex-wrap: wrap; margin-bottom: 8px; }
 .share-line > .muted { font-size: 12px; flex: none; }

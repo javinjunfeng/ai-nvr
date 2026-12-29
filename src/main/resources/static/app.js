@@ -88,6 +88,8 @@
         window.createAinvrApi(state, noteErr, scheduleGateRelock);
     var { fmtSize, escapeHtml, fmtTime, fmtDuration, esc } = window.ainvrFormat;
     var presence = window.createAinvrPresence(state, api, toast);
+    var previewAi = window.createAinvrPreviewAi(state, api);
+    var snapshotBoxes = window.createAinvrBoxes($('evSnapshotStage'), $('evSnapshotImg'));
 
     /* ---------- v1.2.17 弹层历史栈（iPhone 飞牛 App / WKWebView 返回键） ----------
        飞牛 App 左上角的返回键属于宿主 WebView：只有 canGoBack=true 时才会回退网页，
@@ -206,8 +208,12 @@
         stopPoll();
         if (!$('gridModal').hidden) stopGridOnly();
         if (!$('previewModal').hidden) stopPreviewOnly();
+        if (!$('evSnapshotModal').hidden) closeEvSnapshot();
+        $('identityActivity').open = false;
+        $('activityList').textContent = '';
         if (!$('playerModal').hidden) stopPlayerOnly();
         if (!$('filesModal').hidden) closeFilesModalQuiet();
+        if (!$('identityModal').hidden) closeIdentityModal();
         // 门禁回锁 / 切换视图时同步复位弹层历史，避免留下「按返回没反应」的死条目
         if (overlayHistoryDepth) dropOverlayHistoryQuiet();
         pausePb();
@@ -2152,7 +2158,31 @@
     }
 
     /* ---------- v2.5.0 家庭成员身份库 ---------- */
-    var identityState = { list: [], events: [] };
+    var identityState = { list: [], events: [], activity: new Map() };
+    var identityTest = window.createAinvrIdentityTest(state, api, fileToDataUrl);
+
+    function activitySummary(item) {
+        return '今日 ' + item.todayCount + ' 条 · 共 ' + item.eventCount + ' 条 · 最近 '
+            + fmtTime(item.lastSeenMs) + ' · ' + (item.deviceName || item.did);
+    }
+
+    async function loadActivity() {
+        var panel = $('identityActivity');
+        var list = $('activityList');
+        if (!panel.open) { list.textContent = ''; return; }
+        list.textContent = '正在读取…';
+        try {
+            var response = await api('api/events/identity-activity');
+            if (!panel.open) return;
+            list.innerHTML = (response.items || []).map(function (item) {
+                return '<button type="button" class="btn" data-history="' + esc(item.identityId) + '"><strong>'
+                    + esc(item.identityName) + (item.kind === 'cat' ? ' · 家猫' : ' · 成员') + '</strong>'
+                    + '<span class="muted small">' + esc(activitySummary(item)) + '</span></button>';
+            }).join('') || '暂无已识别身份的事件';
+        } catch (error) {
+            if (panel.open) list.textContent = '读取失败：' + error.message;
+        }
+    }
 
     function renderIdentities() {
         var box = $('identityList');
@@ -2169,6 +2199,7 @@
                         '" data-sample="' + esc(s.id) + '" title="删除样本">×</button></span>';
                 }).join('');
                 var kindName = id.kind === 'cat' ? '家猫' : '成员';
+                var activity = identityState.activity.get(id.id);
                 return '<div class="identity-row" data-identity="' + esc(id.id) + '">' +
                     '<div class="identity-head"><b>' + esc(id.name) + '</b>' +
                     '<span class="ev-tag">' + kindName + '</span>' +
@@ -2177,6 +2208,8 @@
                     esc(id.id) + '" hidden></label>' +
                     '<button class="btn tiny soft-danger" type="button" data-id-del="1" data-id="' + esc(id.id) + '">删除身份</button></div>' +
                     '<div class="identity-samples">' + (samples || '<span class="muted small">暂无样本</span>') + '</div>' +
+                    '<div class="identity-activity muted small">' + (activity ? esc(activitySummary(activity)) : '暂无活动记录') +
+                    '<button class="btn tiny" type="button" data-history="' + esc(id.id) + '">查看历史事件</button></div>' +
                     '</div>';
             }).join('');
         }
@@ -2197,8 +2230,12 @@
     }
 
     async function loadIdentities() {
+        if ($('identityModal').hidden) return;
         try {
-            var r = await api('api/identities');
+            var [r, activity] = await Promise.all([api('api/identities'),
+                api('api/events/identity-activity').catch(function () { return {}; })]);
+            if ($('identityModal').hidden) return;
+            identityState.activity = new Map((activity.items || []).map(item => [item.identityId, item]));
             identityState.list = r.list || [];
             renderIdentities();
         } catch (e) {
@@ -2208,9 +2245,10 @@
 
     async function loadIdentityEvents() {
         var box = $('identityEventPick');
-        if (!box) return;
+        if (!box || $('identityModal').hidden) return;
         try {
             var r = await api('api/events?hasSnapshot=true&limit=30&sort=time_desc');
+            if ($('identityModal').hidden) return;
             identityState.events = r.list || [];
             if (!identityState.events.length) {
                 box.innerHTML = '<div class="empty">暂无可用的监控事件快照</div>';
@@ -2235,7 +2273,15 @@
     }
 
     function closeIdentityModal() {
-        if ($('identityModal')) $('identityModal').hidden = true;
+        $('identityModal').hidden = true;
+        identityTest.close();
+        identityState.list = [];
+        identityState.activity.clear();
+        identityState.events = [];
+        $('identityNewName').value = '';
+        $('identityList').textContent = '';
+        $('identityPickSelect').textContent = '';
+        $('identityEventPick').textContent = '';
     }
 
     async function createIdentity() {
@@ -3942,6 +3988,7 @@
     }
     function resetLiveShareUi() {
         state.liveShare = null;
+        $('liveShareQuality').value = 'auto';
         var box = $('previewShareUrl');
         box.textContent = '未生成 · 走当前域名，无需 9554 端口映射';
         box.className = 'share-url';
@@ -3949,10 +3996,14 @@
         $('btnCopyLiveLink').disabled = true;
         $('btnRevokeLiveLink').hidden = true;
     }
+    function liveShareUrl(data) {
+        var quality = $('liveShareQuality').value;
+        return absUrl(data.path + (quality === 'auto' ? '' : '?quality=' + quality));
+    }
     function showLiveShare(data) {
         state.liveShare = data;
         var box = $('previewShareUrl');
-        var url = absUrl(data.path);
+        var url = liveShareUrl(data);
         box.textContent = url;
         box.title = url;
         box.className = 'share-url has-link';
@@ -3975,8 +4026,7 @@
             if (state.previewDid !== did) { return; }
             showLiveShare(r);
             if (copyAfter) {
-                copyText(absUrl(r.path));
-                toast('外网可播链接已复制（24 小时有效）', 'ok');
+                copyText(liveShareUrl(r));
             } else {
                 toast('链接已生成，可复制后在外网打开', 'ok');
             }
@@ -3988,8 +4038,7 @@
     }
     function copyLiveShare() {
         if (state.liveShare) {
-            copyText(absUrl(state.liveShare.path));
-            toast('外网可播链接已复制', 'ok');
+            copyText(liveShareUrl(state.liveShare));
         } else {
             genLiveShare(true);
         }
@@ -4929,6 +4978,7 @@
     function openPreview(did) {
         var c = findDevice(did);
         if (!c) { toast('设备信息缺失', 'err'); return; }
+        previewAi.stop();
         cancelPtzCompat(); // 换设备 / 重开预览时清掉上一次的临时跟手状态
         state.previewDid = did;
         state.forceCompat = false;
@@ -4960,6 +5010,7 @@
      * 切换模式、自动降级时都走这里，保证两种通道不会同时占用播放器。
      */
     function applyPreviewPlayback(did, url, firstFrameWatchdogMs) {
+        previewAi.reset();
         stopPreviewWatchdog();
         stopCompatMode();
         stopLiveRoll(); // v2.3.1 第二十五轮：切兼容画面/换设备时停掉旧滚动会话
@@ -5078,6 +5129,7 @@
         try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {}
     }
     function stopPreviewOnly() {
+        previewAi.stop();
         cancelPtzCompat();
         state.previewDid = null;
         state.forceCompat = false;
@@ -5742,7 +5794,10 @@
     }
 
     async function loadEvents(reset) {
-        if (state.evBusy) return;
+        if (state.evBusy) {
+            if (reset) state.evReloadPending = true;
+            return;
+        }
         if (reset) {
             state.evOffset = 0;
             state.evRows = [];
@@ -5778,6 +5833,10 @@
             toast('事件加载失败：' + e.message, 'err');
         } finally {
             state.evBusy = false;
+            if (state.evReloadPending) {
+                state.evReloadPending = false;
+                if (!$('tab-events').hidden) loadEvents(true);
+            }
         }
     }
 
@@ -5832,7 +5891,7 @@
                 if (!d || !d.identityName || seenIds[d.identityName]) continue;
                 seenIds[d.identityName] = 1;
                 idTags += '<span class="ev-tag ' + (d.known ? 'handled' : 'unhandled') +
-                    '" title="人脸识别匹配">' + esc(d.identityName) +
+                    '" title="身份匹配相似度">' + esc(d.identityName) +
                     (d.identityScore != null ? ' ' + Number(d.identityScore).toFixed(2) : '') + '</span>';
             }
         }
@@ -6099,7 +6158,18 @@
         $('evSnapshotTitle').textContent = (e.deviceName || e.did) + ' · ' + fmtTime(e.createdAt);
         var img = $('evSnapshotImg');
         img.alt = '快照不可用或已被清理';
-        img.onerror = function () { $('evSnapshotTitle').textContent += ' · 快照不可用或已被清理'; };
+        snapshotBoxes.clear();
+        $('evSnapshotToggle').hidden = true;
+        var toggle = $('evSnapshotBoxes');
+        toggle.checked = true;
+        toggle.onchange = function () {
+            if (toggle.checked) snapshotBoxes.show(e.detections, e.type);
+            else snapshotBoxes.clear();
+        };
+        img.onload = function () {
+            $('evSnapshotToggle').hidden = !snapshotBoxes.show(e.detections, e.type);
+        };
+        img.onerror = function () { snapshotBoxes.clear(); $('evSnapshotTitle').textContent += ' · 快照不可用或已被清理'; };
         img.src = withToken(snapFullUrl(e.snapshotUrl));
         $('evSnapshotModal').hidden = false;
     }
@@ -6107,7 +6177,10 @@
     function closeEvSnapshot() {
         $('evSnapshotModal').hidden = true;
         state.evSnapshotId = 0;
+        snapshotBoxes.clear();
+        $('evSnapshotBoxes').onchange = null;
         var img = $('evSnapshotImg');
+        img.onload = null;
         img.onerror = null;
         img.removeAttribute('src');
     }
@@ -7761,9 +7834,22 @@
         $('btnRecBatchZip').addEventListener('click', recBatchZip);
 
         // v1.2.8 事件告警页：筛选、批量、快照查看
-        $('btnEvRefresh').addEventListener('click', function () { loadEvents(true); });
+        $('btnEvRefresh').addEventListener('click', function () { loadEvents(true); loadActivity(); });
+        $('identityActivity').addEventListener('toggle', loadActivity);
+        function openIdentityHistory(event) {
+            var button = event.target.closest('[data-history]');
+            if (!button) return;
+            var identity = button.dataset.history;
+            if (!$('identityModal').hidden) closeIdentityModal();
+            $('identityActivity').open = false;
+            resetEventFilters();
+            $('evFilterIdentity').value = identity;
+            gotoTab('events');
+        }
+        $('activityList').addEventListener('click', openIdentityHistory);
+        $('identityList').addEventListener('click', openIdentityHistory);
         $('btnEvMore').addEventListener('click', function () { loadEvents(false); });
-        $('btnEvReset').addEventListener('click', function () {
+        function resetEventFilters() {
             $('evFilterDid').value = '';
             $('evFilterHandled').value = '';
             if ($('evFilterQ')) $('evFilterQ').value = '';
@@ -7777,6 +7863,9 @@
                 b.classList.toggle('active', b.getAttribute('data-evtype') === '');
             });
             updateEvLockChip();
+        }
+        $('btnEvReset').addEventListener('click', function () {
+            resetEventFilters();
             loadEvents(true);
         });
         $('evLockChip').addEventListener('click', function () {
@@ -7996,6 +8085,7 @@
         if ($('btnIdentityCreate')) $('btnIdentityCreate').addEventListener('click', createIdentity);
         if ($('identityReload')) {
             $('identityReload').addEventListener('click', function () {
+                identityTest.refresh();
                 loadIdentities();
                 loadIdentityEvents();
             });
@@ -8774,6 +8864,9 @@
         $('btnCopyRtsp').addEventListener('click', function () { copyText($('previewRtsp').textContent); });
         // v1.2.3：外网可播链接 + 画面模式切换 + 移动 WebView 起播兜底
         $('btnGenLiveLink').addEventListener('click', function () { genLiveShare(false); });
+        $('liveShareQuality').addEventListener('change', function () {
+            if (state.liveShare) showLiveShare(state.liveShare);
+        });
         $('btnCopyLiveLink').addEventListener('click', copyLiveShare);
         $('btnRevokeLiveLink').addEventListener('click', revokeLiveShare);
         $('previewMode').addEventListener('change', function () {

@@ -234,7 +234,7 @@ public class AiDetectService {
         var recCfg = settingsStore.recognitionSettings();
         if (faceRecognition != null && recCfg.personRecognitionEnabled()) {
             try {
-                mergeFaces(detections, faceRecognition.recognize(jpeg));
+                mergeFaces(detections, faceRecognition.recognize(jpeg), true);
             } catch (Throwable t) {
                 log.debug("人脸身份识别跳过：{}", t.toString());
             }
@@ -274,56 +274,73 @@ public class AiDetectService {
         return detections;
     }
 
-    /**
-     * 把识别到的人脸身份合并到 coarse 检测结果：优先附着到包含人脸中心的 person 框，
-     * 找不到对应 person 框时追加一条带身份的人脸检测项（仍为 person 类型）。
-     */
-    private static void mergeFaces(List<Map<String, Object>> detections,
-                                   List<FaceRecognitionService.FaceMatch> faces) {
+    void identifyPresence(byte[] jpeg, List<Map<String, Object>> people) {
+        if (faceRecognition != null && settingsStore.recognitionSettings().personRecognitionEnabled()) {
+            mergeFaces(people, faceRecognition.recognize(jpeg), false);
+        }
+    }
+
+    private record FacePosition(FaceRecognitionService.FaceMatch face, float top, float left,
+                                float bottom, float right) {
+        static FacePosition from(FaceRecognitionService.FaceMatch face) {
+            if (face == null || face.imageH() <= 0 || face.imageW() <= 0
+                    || !(face.w() > 0 && face.h() > 0 && face.faceScore() > 0)) {
+                return null;
+            }
+            float top = clamp01(face.y() / face.imageH());
+            float left = clamp01(face.x() / face.imageW());
+            float bottom = clamp01((face.y() + face.h()) / face.imageH());
+            float right = clamp01((face.x() + face.w()) / face.imageW());
+            return top < bottom && left < right ? new FacePosition(face, top, left, bottom, right) : null;
+        }
+
+        boolean inside(float[] person) {
+            float centerX = (left + right) / 2;
+            float centerY = (top + bottom) / 2;
+            if (person == null || centerX < person[1] || centerX > person[3]
+                    || centerY < person[0] || centerY > person[2]) {
+                return false;
+            }
+            float width = Math.min(right, person[3]) - Math.max(left, person[1]);
+            float height = Math.min(bottom, person[2]) - Math.max(top, person[0]);
+            return width * height >= 0.7 * (right - left) * (bottom - top);
+        }
+    }
+
+    static void mergeFaces(List<Map<String, Object>> detections,
+                           List<FaceRecognitionService.FaceMatch> faces, boolean includeUnmatched) {
         if (faces == null || faces.isEmpty() || detections == null) {
             return;
         }
-        List<Map<String, Object>> persons = new ArrayList<>();
-        for (Map<String, Object> d : detections) {
-            if ("person".equals(d.get("type")) && d.get("identityId") == null) {
-                persons.add(d);
-            }
-        }
-        for (FaceRecognitionService.FaceMatch f : faces) {
-            float top = clamp01(f.y() / Math.max(1, f.imageH()));
-            float left = clamp01(f.x() / Math.max(1, f.imageW()));
-            float bottom = clamp01((f.y() + f.h()) / Math.max(1, f.imageH()));
-            float right = clamp01((f.x() + f.w()) / Math.max(1, f.imageW()));
-            float fcx = (left + right) / 2f;
-            float fcy = (top + bottom) / 2f;
-            Map<String, Object> target = null;
-            for (Map<String, Object> p : persons) {
-                Object boxObj = p.get("box");
-                if (boxObj instanceof List<?> box && box.size() == 4) {
-                    double pt = ((Number) box.get(0)).doubleValue();
-                    double pl = ((Number) box.get(1)).doubleValue();
-                    double pb = ((Number) box.get(2)).doubleValue();
-                    double pr = ((Number) box.get(3)).doubleValue();
-                    if (fcx >= pl && fcx <= pr && fcy >= pt && fcy <= pb) {
-                        target = p;
-                        break;
-                    }
+        var people = detections.stream().filter(detection -> "person".equals(detection.get("type")))
+                .filter(detection -> detection.get("identityId") == null).toList();
+        var boxes = people.stream().map(AiDetectService::boxOf).toList();
+        var positions = faces.stream().map(FacePosition::from).filter(java.util.Objects::nonNull).toList();
+        int[] faceCounts = new int[people.size()];
+        int[] personCounts = new int[positions.size()];
+        int[] targets = new int[positions.size()];
+        for (int index = 0; index < positions.size(); index++) {
+            for (int person = 0; person < boxes.size(); person++) {
+                if (positions.get(index).inside(boxes.get(person))) {
+                    targets[index] = person;
+                    faceCounts[person]++;
+                    personCounts[index]++;
                 }
             }
-            if (target == null && !persons.isEmpty()) {
-                target = persons.get(0);
-            }
-            if (target != null) {
-                persons.remove(target);
-                putIdentity(target, f);
-            } else {
-                Map<String, Object> d = new LinkedHashMap<>();
-                d.put("label", "face");
-                d.put("type", "person");
-                d.put("score", round3(f.faceScore()));
-                d.put("box", List.of(round4(top), round4(left), round4(bottom), round4(right)));
-                putIdentity(d, f);
-                detections.add(d);
+        }
+        for (int index = 0; index < positions.size(); index++) {
+            FacePosition position = positions.get(index);
+            if (personCounts[index] == 1 && faceCounts[targets[index]] == 1) {
+                putIdentity(people.get(targets[index]), position.face());
+            } else if (includeUnmatched) {
+                Map<String, Object> standalone = new LinkedHashMap<>();
+                standalone.put("label", "face");
+                standalone.put("type", "person");
+                standalone.put("score", round3(position.face().faceScore()));
+                standalone.put("box", List.of(round4(position.top()), round4(position.left()),
+                        round4(position.bottom()), round4(position.right())));
+                putIdentity(standalone, position.face());
+                detections.add(standalone);
             }
         }
     }
@@ -352,28 +369,30 @@ public class AiDetectService {
         }
     }
 
-    private static void mergeCats(List<Map<String, Object>> detections,
-                                  List<CatRecognitionService.CatMatch> matches) {
+    static void mergeCats(List<Map<String, Object>> detections,
+                          List<CatRecognitionService.CatMatch> matches) {
         if (matches == null || matches.isEmpty() || detections == null) {
             return;
         }
-        List<Map<String, Object>> cats = new ArrayList<>();
-        for (Map<String, Object> d : detections) {
-            if ("pet".equals(d.get("type")) && "cat".equals(d.get("label"))
-                    && d.get("identityId") == null) {
-                cats.add(d);
+        for (var match : matches) {
+            for (var detection : detections) {
+                if (!"pet".equals(detection.get("type")) || !"cat".equals(detection.get("label"))
+                        || detection.get("identityId") != null) {
+                    continue;
+                }
+                float[] box = boxOf(detection);
+                if (box == null || clamp01(box[0]) != match.top() || clamp01(box[1]) != match.left()
+                        || clamp01(box[2]) != match.bottom() || clamp01(box[3]) != match.right()) {
+                    continue;
+                }
+                detection.put("identityId", match.known() ? match.identityId() : "");
+                detection.put("identityName", match.known() ? match.identityName() : "未知猫");
+                detection.put("identityKind", "cat");
+                detection.put("known", match.known());
+                detection.put("identityScore", round3(match.matchScore()));
+                detection.put("identitySecondScore", round3(match.secondScore()));
+                break;
             }
-        }
-        int n = Math.min(cats.size(), matches.size());
-        for (int i = 0; i < n; i++) {
-            CatRecognitionService.CatMatch m = matches.get(i);
-            Map<String, Object> d = cats.get(i);
-            d.put("identityId", m.known() ? m.identityId() : "");
-            d.put("identityName", m.known() ? m.identityName() : "未知猫");
-            d.put("identityKind", "cat");
-            d.put("known", m.known());
-            d.put("identityScore", round3(m.matchScore()));
-            d.put("identitySecondScore", round3(m.secondScore()));
         }
     }
 

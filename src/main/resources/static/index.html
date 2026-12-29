@@ -12,7 +12,7 @@
     <base href="./">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230e1116'/%3E%3Ccircle cx='8' cy='8' r='3' fill='%2322d3ee'/%3E%3C/svg%3E">
     <title>aiNVR · AI 增强摄像头 NVR</title>
-    <link rel="stylesheet" href="style.css?v=127">
+    <link rel="stylesheet" href="style.css?v=129">
 </head>
 <body>
 
@@ -161,6 +161,11 @@
                 <div><button class="btn soft" id="btnEvRefresh" type="button">&#8635; 刷新</button></div>
             </div>
             <div class="ev-stats" id="evStats">-</div>
+            <details id="identityActivity" class="identity-test">
+                <summary>身份活动记录</summary>
+                <p class="muted small">按已保留的事件统计，同一事件中的同一身份只计一次。选择成员或家猫查看历史事件。</p>
+                <div class="activity-list" id="activityList"></div>
+            </details>
             <!-- v1.2.13 按摄像头分组：快捷标签（与下方设备下拉联动） -->
             <div class="cam-chips" id="evChips"></div>
             <div class="ev-filters">
@@ -1018,6 +1023,11 @@
                 </div>
             </div>
         </div>
+        <div class="preview-annotations">
+            <label class="ev-switch"><input id="previewAiEnabled" type="checkbox"> AI 标注</label>
+            <span id="previewAiStatus" role="status">按需识别当前画面</span>
+            <button type="button" class="btn tiny" id="previewAiScan">立即识别</button>
+        </div>
         <div class="ptz-console">
             <div class="ptz-pad-wrap">
                 <div class="ptz-label">云台方向 <span>点按转动</span></div>
@@ -1064,7 +1074,14 @@
         <div class="modal-foot preview-foot">
             <div class="share-line">
                 <span class="muted" title="走当前域名与网关，免登录、无需 9554 端口映射；24 小时有效，可随时撤销">外网可播链接</span>
-                <button class="btn tiny soft" id="btnGenLiveLink" type="button">生成 / 复制</button>
+                <select id="liveShareQuality" aria-label="外网链接默认画质" title="选择外网链接默认画质，观看时也可切换">
+                    <option value="auto">自动画质</option>
+                    <option value="ultra">超清 · 3840 宽</option>
+                    <option value="high">高清 · 1920 宽</option>
+                    <option value="standard">标准 · 1280 宽</option>
+                    <option value="smooth">省流 · 640 宽</option>
+                </select>
+                <button class="btn tiny soft" id="btnGenLiveLink" type="button">生成链接</button>
                 <code id="previewShareUrl" class="share-url">未生成 · 走当前域名，无需 9554 端口映射</code>
                 <button class="btn tiny" id="btnCopyLiveLink" type="button" disabled>复制</button>
                 <button class="btn tiny soft-danger" id="btnRevokeLiveLink" type="button" hidden>撤销</button>
@@ -1244,8 +1261,9 @@
             <span id="evSnapshotTitle">事件快照</span>
             <button class="modal-x" id="evSnapshotClose" aria-label="关闭快照">×</button>
         </div>
-        <img id="evSnapshotImg" alt="事件快照">
+        <div id="evSnapshotStage"><img id="evSnapshotImg" alt="事件快照"></div>
         <div class="modal-foot">
+            <label class="ev-switch" id="evSnapshotToggle" hidden><input id="evSnapshotBoxes" type="checkbox" checked> 显示 AI 标注</label>
             <div class="set-actions">
                 <button class="btn primary" id="btnEvSnapshotReplay" type="button">跳转回放该时刻</button>
                 <button class="btn" id="btnEvSnapshotExport" type="button" title="导出事件前后约 35 秒的单个连续视频">导出视频</button>
@@ -1257,7 +1275,7 @@
 
 <!-- v2.5.0 家庭成员身份库 -->
 <div class="modal-mask" id="identityModal" hidden>
-    <div class="modal ev-snapshot-modal">
+    <div class="modal identity-dialog">
         <div class="modal-head">
             <span>家庭成员身份库</span>
             <button class="modal-x" id="identityClose" aria-label="关闭身份库">×</button>
@@ -1273,6 +1291,25 @@
                 <button class="btn" id="identityReload" type="button">刷新</button>
             </div>
             <p class="muted small" id="identityHint">创建身份后，可上传照片或从监控事件快照选图作为识别样本（每张图片自动检测人脸并保存特征）。</p>
+            <details class="identity-test" id="identityTest">
+                <summary>识别测试 · 图片或摄像头</summary>
+                <p class="muted small">选图后立即识别，或从在线摄像头截取一帧。测试不创建事件，也不添加身份样本。</p>
+                <p class="muted small" id="identityTestModels"></p>
+                <div class="identity-test-controls">
+                    <input id="identityTestFile" type="file" accept="image/jpeg,image/png" hidden>
+                    <button class="btn" id="identityTestUpload" type="button">选择测试图片</button>
+                    <select class="select" id="identityTestDevice" aria-label="选择测试摄像头"></select>
+                    <button class="btn primary" id="identityTestCapture" type="button" disabled>截帧识别</button>
+                </div>
+                <div class="identity-test-feedback">
+                    <span class="muted small" id="identityTestStatus" role="status"></span>
+                    <button class="btn soft" id="identityTestClear" type="button" hidden>清除结果</button>
+                </div>
+                <div class="identity-test-preview" id="identityTestPreview" hidden>
+                    <img id="identityTestImage" alt="本次识别测试画面">
+                </div>
+                <ul class="identity-test-results" id="identityTestResults"></ul>
+            </details>
             <div id="identityList" class="identity-list"></div>
             <hr class="set-sep">
             <h4>从监控图片加入身份</h4>
@@ -1335,10 +1372,12 @@
 <script src="vendor/mp4box.all.min.js?v=124"></script>
 <script type="module" src="vendor/trimapp-bridge.js?v=124"></script>
 <script src="watchdog.js?v=124"></script>
-<script src="api.js?v=125"></script>
+<script src="api.js?v=129"></script>
 <script src="format.js?v=125"></script>
 <script src="dashboard.js?v=125"></script>
 <script src="presence.js?v=126"></script>
-<script src="app.js?v=126"></script>
+<script src="annotations.js?v=128"></script>
+<script src="identity-test.js?v=128"></script>
+<script src="app.js?v=129"></script>
 </body>
 </html>

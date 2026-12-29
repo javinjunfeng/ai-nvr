@@ -52,10 +52,12 @@ import static org.bytedeco.ffmpeg.global.swscale.sws_scale_frame;
  * 浏览器不支持 H.265 时，前端改为轮询 JPEG 帧，从而绕开 MSE/原生 HLS 的 HEVC 解码限制。
  * 所有媒体包都照常送入解码器（维持参考帧链），节流只作用于 MJPEG 编码，避免花屏。</p>
  *
- * <p>输出按 {@code maxWidth} 等比缩小（默认 640），降低移动端流量与编码开销。全部 FFmpeg
+ * <p>输出按 {@code maxWidth} 等比缩小，降低移动端流量与编码开销。全部 FFmpeg
  * 调用发生在订阅派发线程；{@link #close()} 可能在回收线程调用，故方法均 synchronized。</p>
  */
 public final class LiveFrameDecoder {
+
+    public static final int DEFAULT_JPEG_SCALE = 0;
 
     private static final Logger log = LoggerFactory.getLogger(LiveFrameDecoder.class);
 
@@ -65,6 +67,7 @@ public final class LiveFrameDecoder {
 
     private final long minIntervalMs;
     private final int maxWidth;
+    private final int jpegScale;
 
     private AVCodecContext decoder;
     private AVPacket packet;
@@ -95,8 +98,13 @@ public final class LiveFrameDecoder {
     private long jpegPts;
 
     public LiveFrameDecoder(long minIntervalMs, int maxWidth) {
+        this(minIntervalMs, maxWidth, DEFAULT_JPEG_SCALE);
+    }
+
+    public LiveFrameDecoder(long minIntervalMs, int maxWidth, int jpegScale) {
         this.minIntervalMs = Math.max(50L, minIntervalMs);
         this.maxWidth = maxWidth;
+        this.jpegScale = jpegScale;
     }
 
     /** 上游重连（新 generation）：清空解码器缓存，重新等待新 IDR，避免重连后输出残缺帧。 */
@@ -219,6 +227,9 @@ public final class LiveFrameDecoder {
             throw new IllegalStateException("像素格式转换失败：" + ffmpegError(rc));
         }
         jpegDst.pts(jpegPts++);
+        if (jpegScale != DEFAULT_JPEG_SCALE) {
+            jpegDst.quality(jpegEnc.global_quality());
+        }
         rc = avcodec_send_frame(jpegEnc, jpegDst);
         if (rc < 0) {
             throw new IllegalStateException("MJPEG 送帧失败：" + ffmpegError(rc));
@@ -272,10 +283,8 @@ public final class LiveFrameDecoder {
             enc.height(outH);
             enc.pix_fmt(AV_PIX_FMT_YUVJ420P);
             enc.time_base(new AVRational().num(1).den(25));
-            // 第四十七轮：显式设高质量（qscale 3 ≈ JPEG 质量 ~88）。此前未设，走 FFmpeg
-            // MJPEG 默认档，预览作为移动端唯一常态通道后用户反馈清晰度不足。
             enc.flags(enc.flags() | AV_CODEC_FLAG_QSCALE);
-            enc.global_quality(FF_QP2LAMBDA * 3);
+            enc.global_quality(FF_QP2LAMBDA * (jpegScale == DEFAULT_JPEG_SCALE ? 3 : jpegScale));
             int rc = avcodec_open2(enc, jpegCodec, (org.bytedeco.ffmpeg.avutil.AVDictionary) null);
             if (rc < 0) {
                 throw new IllegalStateException("打开 MJPEG 编码器失败：" + ffmpegError(rc));

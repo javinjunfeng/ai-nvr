@@ -13,6 +13,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -138,20 +139,47 @@ public class PresenceService {
             return;
         }
         state.capturedAtMs = frame.capturedAtMs();
-        var detections = ai.detect(frame.jpeg());
-        for (var alert : state.tracker.update(frame.capturedAtMs(), detections, config)) {
-            if (!session.isLoggedIn() || !config.equals(settings.presenceSettings())
-                    || !settings.aiSettings().enabled() || !settings.motion().inActiveWindow(clock.millis())
-                    || motion.silentUntilMs(did) >= frame.capturedAtMs() || Thread.currentThread().isInterrupted()) {
+        List<Map<String, Object>> people = new ArrayList<>();
+        for (var detection : ai.detect(frame.jpeg())) {
+            if (detection != null && "person".equals(detection.get("type"))) {
+                people.add(new LinkedHashMap<>(detection));
+            }
+        }
+        var alerts = state.tracker.update(frame.capturedAtMs(), people, config);
+        if (alerts.isEmpty()) {
+            return;
+        }
+        if (settings.recognitionSettings().personRecognitionEnabled()) {
+            if (!canReport(did, frame.capturedAtMs(), config, clock)) {
+                cameras.remove(did);
+                return;
+            }
+            try {
+                ai.identifyPresence(frame.jpeg(), people);
+            } catch (RuntimeException | LinkageError failure) {
+                log.debug("[{}] 人脸识别失败，保留人员告警", did, failure);
+            }
+        }
+        for (var alert : alerts) {
+            if (!canReport(did, frame.capturedAtMs(), config, clock)) {
                 cameras.remove(did);
                 return;
             }
             var detection = new LinkedHashMap<>(alert.detection());
             detection.put("durationSec", alert.durationSec());
             String title = ("stationary".equals(alert.type()) ? "人员静止 " : "人员滞留 ") + alert.durationSec() + " 秒";
+            if (detection.get("identityName") instanceof String name && !name.isBlank()) {
+                title += "（" + name + "）";
+            }
             double score = ((Number) detection.get("score")).doubleValue();
             events.add(did, device.name(), alert.type(), "warn", title, score, frame.jpeg(), List.of(detection));
         }
+    }
+
+    private boolean canReport(String did, long capturedAtMs, PresenceSettings config, Clock clock) {
+        return !Thread.currentThread().isInterrupted() && session.isLoggedIn()
+                && config.equals(settings.presenceSettings()) && settings.aiSettings().enabled()
+                && settings.motion().inActiveWindow(clock.millis()) && motion.silentUntilMs(did) < capturedAtMs;
     }
 
     private static final class CameraState {

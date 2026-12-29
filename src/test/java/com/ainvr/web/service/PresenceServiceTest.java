@@ -6,6 +6,7 @@ import com.ainvr.store.EventStore;
 import com.ainvr.store.MotionSettings;
 import com.ainvr.store.MotionZone;
 import com.ainvr.store.PresenceSettings;
+import com.ainvr.store.RecognitionSettings;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -79,6 +80,7 @@ class PresenceServiceTest {
         sample(15, stream);
         sample(20, stream);
         verify(ai, times(5)).detect(JPEG);
+        verify(ai, never()).identifyPresence(any(), anyList());
         verify(frames, never()).latestSample("camera-b");
         assertEquals(2, events.size());
         var first = events.find(1).orElseThrow();
@@ -88,6 +90,82 @@ class PresenceServiceTest {
         assertEquals(10L, first.detections().get(0).get("durationSec"));
         assertArrayEquals(JPEG, events.snapshot(first.id()));
         assertEquals("loitering", events.find(2).orElseThrow().type());
+    }
+
+    @Test
+    void recognizesOnlyAlertFrameOnceAndBindsEachIdentityToItsOwnTrack() throws Exception {
+        settings.savePresence(new PresenceSettings(true, true, 10, 10, 5, List.of(DID)));
+        settings.saveRecognitionSettings(new RecognitionSettings(true, 0.55, 0.05, 32));
+        var faces = mock(FaceRecognitionService.class);
+        var localAi = spy(new AiDetectService(settings, events, faces, null));
+        doReturn(true).when(localAi).modelReady();
+        doReturn(List.of(
+                Map.of("type", "person", "score", 0.89, "box", List.of(0.1, 0.1, 0.7, 0.3)),
+                Map.of("type", "person", "score", 0.8, "box", List.of(0.1, 0.6, 0.7, 0.8))
+        )).when(localAi).detect(JPEG);
+        when(faces.recognize(JPEG)).thenReturn(List.of(
+                new FaceRecognitionService.FaceMatch(65, 15, 10, 12, 0.99f, 100, 100, false, "", "", 0.1, 0.05),
+                new FaceRecognitionService.FaceMatch(15, 15, 10, 12, 0.97f, 100, 100, true, "id1", "家人", 0.8, 0.2)
+        ));
+        service.shutdown();
+        service = new PresenceService(settings, catalog, frames, localAi, events, session, sleep, motion);
+        try {
+            sample(0, stream);
+            sample(5, stream);
+            verifyNoInteractions(faces);
+            sample(10, stream);
+            sample(15, stream);
+            verify(faces, times(1)).recognize(JPEG);
+            verify(localAi, times(4)).detect(JPEG);
+            assertEquals(4, events.size());
+            for (long index = 1; index <= 4; index++) {
+                var event = events.find(index).orElseThrow();
+                var detection = event.detections().get(0);
+                boolean known = event.score() == 0.89;
+                String name = known ? "家人" : "陌生人";
+                assertEquals(known, detection.get("known"));
+                assertEquals(known ? "id1" : "", detection.get("identityId"));
+                assertEquals("person", detection.get("identityKind"));
+                assertTrue(event.title().endsWith("（" + name + "）"));
+                assertEquals(List.of(name), EventIdentities.names(event));
+            }
+            var query = EventStore.Filter.search(null, null, null, null, null, null, null,
+                    "家人", null, null, 20, 0);
+            assertEquals(2, events.list(query).total());
+        } finally {
+            localAi.shutdown();
+        }
+    }
+
+    @Test
+    void cancelledPresenceSkipsFaceInferenceAfterDetection() throws Exception {
+        settings.savePresence(BOTH);
+        settings.saveRecognitionSettings(new RecognitionSettings(true, 0.55, 0.05, 32));
+        sample(0, stream);
+        sample(5, stream);
+        when(ai.detect(JPEG)).thenAnswer(call -> {
+            settings.savePresence(PresenceSettings.DEFAULTS);
+            return List.of(Map.of("type", "person", "score", 0.88, "box", List.of(0.1, 0.3, 0.7, 0.5)));
+        });
+        sample(10, stream);
+        verify(ai, never()).identifyPresence(any(), anyList());
+        assertEquals(0, events.size());
+    }
+
+    @Test
+    void recognitionFailureAndMissingFacesLeaveAlertsUnlabelled() {
+        settings.savePresence(BOTH);
+        settings.saveRecognitionSettings(new RecognitionSettings(true, 0.55, 0.05, 32));
+        doThrow(new IllegalStateException("模型故障")).doNothing().when(ai).identifyPresence(eq(JPEG), anyList());
+        sample(0, stream);
+        sample(5, stream);
+        sample(10, stream);
+        sample(15, stream);
+        verify(ai, times(2)).identifyPresence(eq(JPEG), anyList());
+        assertEquals("人员静止 10 秒", events.find(1).orElseThrow().title());
+        assertEquals("人员滞留 15 秒", events.find(2).orElseThrow().title());
+        assertTrue(EventIdentities.list(events.find(1).orElseThrow()).isEmpty());
+        assertTrue(EventIdentities.list(events.find(2).orElseThrow()).isEmpty());
     }
 
     @Test
