@@ -552,8 +552,9 @@ public class EventStore {
                 doomed.add(e.id());
             }
         }
-        int keepLimit = Math.max(100, maxEvents);
-        if (events.size() - doomed.size() > keepLimit) {
+        // maxEvents=0 表示不限制条数；正数保留至少 100 条保护
+        int keepLimit = maxEvents <= 0 ? 0 : Math.max(100, maxEvents);
+        if (keepLimit > 0 && events.size() - doomed.size() > keepLimit) {
             List<Long> byAge = new ArrayList<>(events.keySet());
             for (Long id : byAge) {
                 if (events.size() - doomed.size() <= keepLimit) {
@@ -577,7 +578,7 @@ public class EventStore {
         // v1.2.15：改为单次重写，顺带完成日志压缩，避免逐条追加让 JSONL 持续膨胀
         if (!removed.isEmpty()) {
             commitRemoval(removed);
-        } else if (lineCount > (long) keepLimit * 2) {
+        } else if (lineCount > (long) (keepLimit > 0 ? keepLimit : 1000) * 2) {
             // 没有删除但历史「标记已处理」行已堆积时，仍按原策略压缩一次
             rewriteLog();
         }

@@ -154,6 +154,18 @@ class EventStoreTest {
         assertEquals(100, store().size()); // 重放后仍一致
     }
 
+    @Test
+    void purgeZeroMeansUnlimited() {
+        EventStore s = store();
+        for (int i = 0; i < 105; i++) {
+            s.add("d1", "客厅", "motion", "info", "e" + i, 0.2, null, List.of());
+        }
+        assertEquals(105, s.size());
+        assertEquals(0, s.purge(0, 0), "最大条数与保留天数均为 0 时不自动清理");
+        assertEquals(105, s.size());
+        assertEquals(0, s.purge(0, 0), "再次清理仍应保留全部事件");
+    }
+
     /** v1.2.15：批量删除 / 条件清空 / 全量清空后，重写日志重放结果必须与内存一致。 */
     @Test
     void bulkDeleteAndClearAreAtomicAndReplayable() throws Exception {

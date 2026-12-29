@@ -97,6 +97,19 @@ class MotionWebTest {
     }
 
     @Test
+    void retentionZeroMeansUnlimitedAndAccepted() throws Exception {
+        mvc.perform(put("/api/motion/config").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"retentionDays\":0,\"maxEvents\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.retentionDays").value(0))
+                .andExpect(jsonPath("$.maxEvents").value(0));
+        ArgumentCaptor<MotionSettings> captor = ArgumentCaptor.forClass(MotionSettings.class);
+        Mockito.verify(settings).saveMotion(captor.capture());
+        assertEquals(0, captor.getValue().retentionDays());
+        assertEquals(0, captor.getValue().maxEvents());
+    }
+
+    @Test
     void invalidRangeReturns400WithoutPersisting() throws Exception {
         mvc.perform(put("/api/motion/config").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"threshold\":9.0}"))

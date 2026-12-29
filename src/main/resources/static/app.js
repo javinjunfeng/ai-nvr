@@ -61,7 +61,7 @@
         // 时间轴回放状态
         pb: {
             inited: false, did: null, dateStr: null,
-            zoom: 24, winStart: 0, dayStart: 0, winDur: 86400000,
+            zoom: 1440, winStart: 0, dayStart: 0, winDur: 86400000, // zoom 单位：分钟（1440=全天）
             segs: [], idx: -1, curStart: 0, pendingOffset: null,
             swapping: false, // v2.3.1 换段交接进行中（防 ended/提前交接重入）
             mms: false, // v2.3.1 第二十七轮：当前段走 MMS 渐进回放（预载/提前交接不适用）
@@ -6603,8 +6603,8 @@
             scheduleEnabled: $('setMotionSchedule').checked,
             activeStartMin: actStart,
             activeEndMin: actEnd,
-            retentionDays: Number($('setEventRetention').value),
-            maxEvents: Number($('setEventMax').value),
+            retentionDays: numOr('setEventRetention', 30),
+            maxEvents: numOr('setEventMax', 2000),
             dids: dids
         };
         try {
@@ -7276,11 +7276,21 @@
         }
     }
 
+    function pbFullDay() {
+        return state.pb.winDur >= 86400000 - 1;
+    }
+
     function computeWin(resetAnchor) {
         var pb = state.pb;
-        pb.winDur = pb.zoom * 3600 * 1000;
+        pb.zoom = Math.max(1, Math.min(1440, pb.zoom));
+        pb.winDur = Math.min(86400000, pb.zoom * 60 * 1000);
+        if (pb.winDur >= 86400000) {
+            pb.zoom = 1440;
+            pb.winDur = 86400000;
+            pb.winStart = pb.dayStart;
+            return;
+        }
         var dayEnd = pb.dayStart + 86400000;
-        if (pb.zoom === 24) { pb.winStart = pb.dayStart; return; }
         var anchor;
         if (resetAnchor) {
             anchor = pb.idx >= 0 ? pb.curStart
@@ -7288,6 +7298,30 @@
         } else { anchor = pb.winStart + pb.winDur / 2; }
         var start = anchor - pb.winDur / 2;
         pb.winStart = Math.max(pb.dayStart, Math.min(start, dayEnd - pb.winDur));
+    }
+
+    /** 以时间点 anchorMs 为中心（或窗口中心）缩放时间轴；factor<1 放大，>1 缩小。 */
+    function pbZoomAt(factor, anchorMs) {
+        var pb = state.pb;
+        if (!pb.dayStart) return;
+        var oldDur = pb.winDur || pb.zoom * 60000;
+        var newDur = Math.max(60000, Math.min(86400000, Math.round(oldDur * factor)));
+        if (newDur === oldDur) return;
+        if (anchorMs == null) anchorMs = pb.winStart + oldDur / 2;
+        var ratio = (anchorMs - pb.winStart) / oldDur;
+        ratio = Math.max(0, Math.min(1, ratio));
+        var dayEnd = pb.dayStart + 86400000;
+        var start = anchorMs - ratio * newDur;
+        pb.winDur = newDur;
+        pb.zoom = Math.round(newDur / 60000 * 10000) / 10000;
+        pb.winStart = Math.max(pb.dayStart, Math.min(start, dayEnd - newDur));
+        if (newDur >= 86400000) {
+            pb.winDur = 86400000;
+            pb.zoom = 1440;
+            pb.winStart = pb.dayStart;
+        }
+        setZoomUi();
+        renderTimeline();
     }
 
     function setZoomUi() {
@@ -7300,21 +7334,26 @@
 
     function renderTimeline() {
         var pb = state.pb;
-        var steps = pb.zoom === 24 ? { tick: 3600, every: 2 }
-            : pb.zoom === 6 ? { tick: 900, every: 2 }   // 15 分钟细线，30 分钟标签
-            : { tick: 300, every: 3 };                // 5 分钟细线，15 分钟标签（1 小时窗）
+        var winDur = pb.winDur || pb.zoom * 60000 || 86400000;
+        var steps;
+        if (winDur >= 20 * 3600000) steps = { tick: 3600000, every: 2 };
+        else if (winDur >= 4 * 3600000) steps = { tick: 15 * 60000, every: 2 };
+        else if (winDur >= 45 * 60000) steps = { tick: 5 * 60000, every: 3 };
+        else if (winDur >= 12 * 60000) steps = { tick: 60000, every: 5 };
+        else steps = { tick: 15000, every: 4 };
         var ruler = $('tlRuler');
-        var winEnd = pb.winStart + pb.winDur;
-        var tickMs = steps.tick * 1000;
+        var winEnd = pb.winStart + winDur;
+        var tickMs = steps.tick;
         // v2.3.1 第二十二轮：手机窄屏防标签重叠——按主刻度实际像素间距动态抽稀标签
         // （细线保留、只稀疏文字），且抽稀激活时改用 HH:MM 短标签（宽度减半，
         // 「HH:MM:SS」8 字符在 ~60px 间距下已顶满相邻刻度，iPhone 真机仍显拥挤）。
         // 桌面宽度下维持原密度与完整秒级时间。
         var trackW = ($('tlTrack').clientWidth || 640);
         var majorMs = tickMs * steps.every;
-        var majorSpacingPx = majorMs / pb.winDur * trackW;
+        var majorSpacingPx = majorMs / winDur * trackW;
         var needThin = majorSpacingPx < 76;
-        var labelEvery = needThin ? steps.every * Math.ceil(76 / majorSpacingPx) : steps.every;
+        var labelEvery = needThin ? steps.every * Math.ceil(76 / Math.max(1, majorSpacingPx)) : steps.every;
+        var showSec = !needThin && (winDur <= 3600000 || tickMs < 60000);
         var first = Math.ceil(pb.winStart / tickMs) * tickMs;
         var html = '';
         for (var t = first; t < winEnd; t += tickMs) {
@@ -7323,8 +7362,8 @@
             var lab = '';
             if (major) {
                 var d2 = new Date(t);
-                lab = needThin ? (pad2(d2.getHours()) + ':' + pad2(d2.getMinutes()))
-                    : (pad2(d2.getHours()) + ':' + pad2(d2.getMinutes()) + ':' + pad2(d2.getSeconds()));
+                lab = showSec ? (pad2(d2.getHours()) + ':' + pad2(d2.getMinutes()) + ':' + pad2(d2.getSeconds()))
+                    : (pad2(d2.getHours()) + ':' + pad2(d2.getMinutes()));
             }
             html += '<div class="tl-tick' + (major ? ' major' : '') + '" style="left:' + pct(t).toFixed(3) + '%">'
                 + (major ? '<span class="tl-lab">' + lab + '</span>' : '') + '</div>';
@@ -7430,7 +7469,7 @@
             }
         }
         loadSeg(i, offset);
-        if (pb.zoom !== 24) { computeWin(true); }
+        if (!pbFullDay()) { computeWin(true); }
         renderTimeline();
     }
 
@@ -7631,7 +7670,7 @@
             return;
         }
         waitThenSwap(ni);
-        if (pb.zoom !== 24) { computeWin(true); renderTimeline(); }
+        if (!pbFullDay()) { computeWin(true); renderTimeline(); }
     }
 
     /** v2.3.1 末帧等待交接：播到边界时下一段还没缓冲好——暂停当前元素冻结末帧作底图，
@@ -7666,7 +7705,7 @@
 
     function autoFollow() {
         var pb = state.pb;
-        if (pb.zoom === 24 || pb.idx < 0) return;
+        if (pbFullDay() || pb.idx < 0) return;
         var ms = pb.curStart + pbCurTime() * 1000;
         if (ms < pb.winStart || ms > pb.winStart + pb.winDur) {
             computeWin(true);
@@ -7676,6 +7715,7 @@
 
     function setZoom(z) {
         state.pb.zoom = z;
+        state.pb.winDur = Math.min(86400000, z * 60000);
         setZoomUi();
         computeWin(true);
         renderTimeline();
@@ -7683,7 +7723,7 @@
 
     function pbPan(dir) {
         var pb = state.pb;
-        if (pb.zoom === 24) {
+        if (pbFullDay()) {
             var d = new Date(pb.dateStr + 'T00:00:00');
             d.setDate(d.getDate() + dir);
             var ds = localDateStr(d);
@@ -8375,7 +8415,11 @@
         });
         $('pbPrev').addEventListener('click', function () { pbPan(-1); });
         $('pbNext').addEventListener('click', function () { pbPan(1); });
+        if ($('pbZoomIn')) $('pbZoomIn').addEventListener('click', function () { pbZoomAt(0.5, null); });
+        if ($('pbZoomOut')) $('pbZoomOut').addEventListener('click', function () { pbZoomAt(2, null); });
+        var tlSuppressClick = false;
         $('tlTrack').addEventListener('click', function (e) {
+            if (tlSuppressClick) { tlSuppressClick = false; return; }
             var rect = this.getBoundingClientRect();
             var x = e.clientX - rect.left;
             var pb = state.pb;
@@ -8398,7 +8442,7 @@
                     var bcap = bs.durMs / 1000 - (bs.recording ? 3 : 0.2);
                     boff = Math.min(boff, Math.max(0, bcap));
                     loadSeg(bi, boff);
-                    if (pb.zoom !== 24) { computeWin(true); }
+                    if (!pbFullDay()) { computeWin(true); }
                     return;
                 }
             }
@@ -8431,6 +8475,103 @@
             $('tlTrack').addEventListener('touchend', function () {
                 hideTimer = setTimeout(function () { bub.hidden = true; }, 800);
             });
+        })();
+
+        /* v2.5.4 时间轴手势：左右拖动/滑动平移（全天视图左右滑动切换日期）、滚轮/双指局部缩放 */
+        (function () {
+            var track = $('tlTrack');
+            var tl = $('tl');
+            var drag = null;
+            var pinch = null;
+            function clampStart(start, winDur) {
+                var pb = state.pb;
+                var dayEnd = pb.dayStart + 86400000;
+                return Math.max(pb.dayStart, Math.min(start, dayEnd - winDur));
+            }
+            track.addEventListener('pointerdown', function (e) {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (e.touches && e.touches.length > 1) { drag = null; return; }
+                var pb = state.pb;
+                if (!pb.dayStart) return;
+                drag = { id: e.pointerId, x: e.clientX, startX: pb.winStart,
+                    moved: false, width: track.clientWidth || 640 };
+                try { track.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+            });
+            track.addEventListener('pointermove', function (e) {
+                if (pinch || !drag || e.pointerId !== drag.id) return;
+                var dx = e.clientX - drag.x;
+                if (!drag.moved && Math.abs(dx) < 5) return;
+                drag.moved = true;
+                var pb = state.pb;
+                if (pbFullDay()) return;
+                var ns = clampStart(drag.startX - dx / drag.width * pb.winDur, pb.winDur);
+                if (ns !== pb.winStart) {
+                    pb.winStart = ns;
+                    var bub = $('tlBubble'); if (bub) bub.hidden = true;
+                    renderTimeline();
+                }
+            });
+            function endDrag(e) {
+                if (!drag || (e && e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+                var d = drag;
+                drag = null;
+                if (!d.moved) return;
+                tlSuppressClick = true;
+                setTimeout(function () { tlSuppressClick = false; }, 80);
+                var pb = state.pb;
+                if (pbFullDay() && e && e.clientX !== undefined) {
+                    var dx = e.clientX - d.x;
+                    if (Math.abs(dx) > 60) { pbPan(dx < 0 ? 1 : -1); }
+                }
+            }
+            track.addEventListener('pointerup', endDrag);
+            track.addEventListener('pointercancel', endDrag);
+
+            tl.addEventListener('wheel', function (e) {
+                if (!e.deltaY) return;
+                var pb = state.pb;
+                if (!pb.dayStart) return;
+                var rect = track.getBoundingClientRect();
+                var x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+                var t = pb.winStart + (x / rect.width) * pb.winDur;
+                var factor = e.deltaY > 0 ? 4 / 3 : 3 / 4;
+                e.preventDefault();
+                pbZoomAt(factor, t);
+            }, { passive: false });
+
+            track.addEventListener('touchstart', function (e) {
+                if (e.touches && e.touches.length === 2) {
+                    drag = null;
+                    var pb = state.pb;
+                    var rect = track.getBoundingClientRect();
+                    var x1 = e.touches[0].clientX, x2 = e.touches[1].clientX;
+                    var dist = Math.max(10, Math.abs(x2 - x1));
+                    var midX = Math.max(0, Math.min(rect.width, (x1 + x2) / 2 - rect.left));
+                    pinch = { dist: dist, winDur: pb.winDur, winStart: pb.winStart,
+                        midX: midX, width: rect.width || 640 };
+                }
+            }, { passive: true });
+            track.addEventListener('touchmove', function (e) {
+                if (!pinch || !e.touches || e.touches.length !== 2) return;
+                e.preventDefault();
+                var pb = state.pb;
+                var x1 = e.touches[0].clientX, x2 = e.touches[1].clientX;
+                var dist = Math.max(10, Math.abs(x2 - x1));
+                var newDur = Math.max(60000, Math.min(86400000, Math.round(pinch.winDur * pinch.dist / dist)));
+                var anchor = pinch.winStart + (pinch.midX / pinch.width) * pinch.winDur;
+                var start = anchor - (pinch.midX / pinch.width) * newDur;
+                pb.winDur = newDur;
+                pb.zoom = Math.round(newDur / 60000 * 10000) / 10000;
+                pb.winStart = clampStart(start, newDur);
+                if (newDur >= 86400000) {
+                    pb.winDur = 86400000; pb.zoom = 1440; pb.winStart = pb.dayStart;
+                }
+                setZoomUi();
+                renderTimeline();
+            }, { passive: false });
+            track.addEventListener('touchend', function (e) {
+                if (!e.touches || e.touches.length < 2) pinch = null;
+            }, { passive: true });
         })();
         (function () {
             /** v2.2.5 两个 video 都挂同一组监听：A/B 交替后事件继续生效。 */

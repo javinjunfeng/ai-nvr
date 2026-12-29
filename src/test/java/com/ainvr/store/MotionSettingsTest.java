@@ -61,6 +61,12 @@ class MotionSettingsTest {
         assertEquals(120, s.silentSec());
         assertEquals(365, s.retentionDays());
         assertEquals(100, s.maxEvents());
+
+        // 0 表示不限制：保留天数与最大条数都应原样保留为 0
+        MotionSettings unlimited = new MotionSettings(true, 0.12, 2, 30, 2, 8, 0, 0,
+                List.of(), true, 20, false, 0, 1440, 15);
+        assertEquals(0, unlimited.retentionDays());
+        assertEquals(0, unlimited.maxEvents());
         assertEquals(List.of("a", "b"), s.dids());
         assertTrue(s.covers("a"));
         assertFalse(s.covers("c"));

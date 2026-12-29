@@ -76,7 +76,10 @@ public class MotionController {
         requireRange(confirm, 1, 10, "confirmFrames");
         requireRange(silent, 0, 120, "silentSec");
         requireRange(retention, 0, 365, "retentionDays");
-        requireRange(maxEvents, 100, 20000, "maxEvents");
+        // maxEvents=0 表示不限制条数
+        if (maxEvents != 0) {
+            requireRange(maxEvents, 100, 20000, "maxEvents");
+        }
         requireRange(recordTail, 5, 600, "recordTailSec");
         requireRange(actStart, 0, 1440, "activeStartMin");
         requireRange(actEnd, 0, 1440, "activeEndMin");

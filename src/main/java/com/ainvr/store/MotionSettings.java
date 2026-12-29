@@ -82,7 +82,10 @@ public record MotionSettings(
         confirmFrames = (int) clamp(confirmFrames, 1, 10);
         silentSec = (int) clamp(silentSec, 0, 120);
         retentionDays = (int) clamp(retentionDays, 0, 365);
-        maxEvents = (int) clamp(maxEvents, 100, 20000);
+        // maxEvents=0 表示不限制条数；正数沿用 100~20000 的既有范围
+        if (maxEvents != 0) {
+            maxEvents = (int) clamp(maxEvents, 100, 20000);
+        }
         recordTailSec = (int) clamp(recordTailSec, 5, 600);
         activeStartMin = (int) clamp(activeStartMin, 0, 1440);
         activeEndMin = (int) clamp(activeEndMin, 0, 1440);

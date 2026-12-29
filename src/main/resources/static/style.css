@@ -486,7 +486,8 @@ button.net.sleep:hover { filter: brightness(1.15); }
 .tl-tick.major { border-left-color: var(--muted); }
 .tl-lab { position: absolute; top: 1px; left: 4px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .tl-track { position: relative; height: 38px; margin: 0 1px; background: var(--panel-2); border: 1px solid var(--line);
-    border-radius: 8px; cursor: pointer; overflow: hidden; }
+    border-radius: 8px; cursor: pointer; overflow: hidden; touch-action: pan-y; user-select: none; }
+.tl-hint { margin: 6px 2px 0; line-height: 1.5; }
 .tl-blocks { position: absolute; inset: 0; }
 .tl-block { position: absolute; top: 6px; bottom: 6px; min-width: 3px; background: rgba(34, 211, 238, .38);
     border: 1px solid rgba(34, 211, 238, .6); border-radius: 3px; box-sizing: border-box; }
