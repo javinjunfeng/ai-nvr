@@ -98,7 +98,7 @@ class EventsWebTest {
         store.add("d2", "门口", "person", "warning", "检测到画面变化", 0.9, null, List.of());
         store.add("d2", "门口", "offline", "warn", "设备离线", 0, null, List.of());
         long now = System.currentTimeMillis();
-        String rel = clipStore.relPathFor(1, now);
+        String rel = clipStore.relPathFor(1, "客厅", "d1", now);
         clipStore.put(new com.ainvr.store.ClipStore.ClipRecord(1, "d1", rel,
                 com.ainvr.store.ClipStore.STATUS_READY, now - 45_000, now, 45_000, 1234,
                 "", now, now));

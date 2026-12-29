@@ -14,7 +14,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
-import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -31,7 +31,8 @@ import java.util.Set;
  *
  * <p>与 {@link EventStore} 同构，不引入数据库。元数据位于
  * {@code <数据目录>/events/clips.jsonl}，文件位于
- * {@code <数据目录>/events/clips/<yyyyMMdd>/<eventId>.mp4}。
+ * {@code <数据目录>/events/clips/<摄像头名称>/<yyyy-MM-dd>/<eventId>.mp4}
+ * （配置独立成片目录时同理位于 {@code <成片目录>/<摄像头名称>/<yyyy-MM-dd>/<eventId>.mp4}）。
  * 状态机：QUEUED → GENERATING → READY / FAILED。</p>
  */
 public class ClipStore {
@@ -46,7 +47,6 @@ public class ClipStore {
     private static final String LOG_FILE = "clips.jsonl";
     private static final String CLIPS_DIR = "clips";
     private static final String TMP_DIR = ".tmp";
-    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final TypeReference<LinkedHashMap<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     public record ClipRecord(long eventId, String did, String file, String status,
@@ -155,11 +155,13 @@ public class ClipStore {
     }
 
     /**
-     * 新片段路径：按事件日分目录，避免单目录文件过多。未配置自定义目录时返回相对路径
-     * （历史格式）；配置了自定义目录时返回该目录下的绝对路径，切换目录后旧片段仍可定位。
+     * 新片段路径：按「摄像头名称/日期」分目录，便于在文件管理中按摄像头与日期查找。
+     * 未配置自定义目录时返回相对路径（历史默认目录下）；配置了自定义目录时返回该目录下的
+     * 绝对路径，切换目录后旧片段仍可定位。
      */
-    public String relPathFor(long eventId, long epochMs) {
-        String rel = LocalDate.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault()).format(DAY)
+    public String relPathFor(long eventId, String deviceName, String did, long epochMs) {
+        LocalDateTime time = LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault());
+        String rel = DirNames.device(deviceName, did) + "/" + DirNames.date(time)
                 + "/" + eventId + ".mp4";
         Path c = customRoot();
         return c != null ? c.resolve(rel).toString() : rel;

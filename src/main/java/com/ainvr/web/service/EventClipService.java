@@ -132,7 +132,7 @@ public class EventClipService {
             }
             long now = clock.millis();
             String rel = old != null && !old.file().isBlank()
-                    ? old.file() : clips.relPathFor(event.id(), event.createdAt());
+                    ? old.file() : clips.relPathFor(event.id(), event.deviceName(), event.did(), event.createdAt());
             ClipRecord queuedRec = new ClipRecord(event.id(), event.did(), rel,
                     ClipStore.STATUS_QUEUED, desiredStart, desiredEnd, 0L, 0L, "",
                     old == null ? now : old.createdAt(), now);
@@ -183,7 +183,7 @@ public class EventClipService {
         long start = event.createdAt() - pre * 1000L;
         long end = event.createdAt() + post * 1000L;
         long now = clock.millis();
-        String rel = clips.relPathFor(eventId, event.createdAt());
+        String rel = clips.relPathFor(eventId, event.deviceName(), event.did(), event.createdAt());
         ClipRecord rec = new ClipRecord(eventId, event.did(), rel, ClipStore.STATUS_QUEUED,
                 start, end, 0L, 0L, "", old == null ? now : old.createdAt(), now);
         clips.put(rec);

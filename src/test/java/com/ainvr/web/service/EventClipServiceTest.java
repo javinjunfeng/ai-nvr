@@ -64,7 +64,7 @@ class EventClipServiceTest {
     void generatesReadyClipFromRecordedSegments() throws Exception {
         long start = NOW - 45_000;
         long end = NOW - 1_000;
-        String rel = clips.relPathFor(eventId, NOW);
+        String rel = clips.relPathFor(eventId, "客厅", "d1", NOW);
         clips.put(new ClipStore.ClipRecord(eventId, "d1", rel, ClipStore.STATUS_QUEUED,
                 start, end, 0, 0, "", NOW - 50_000, NOW - 40_000));
         Mockito.when(exportService.planRange("d1", start, end)).thenReturn(new VideoExportService.ExportPlan(
@@ -94,7 +94,7 @@ class EventClipServiceTest {
     void waitsWhenTargetEndIsInFuture() {
         long start = NOW - 10_000;
         long end = NOW + 10_000;
-        String rel = clips.relPathFor(eventId, NOW);
+        String rel = clips.relPathFor(eventId, "客厅", "d1", NOW);
         clips.put(new ClipStore.ClipRecord(eventId, "d1", rel, ClipStore.STATUS_QUEUED,
                 start, end, 0, 0, "", NOW - 20_000, NOW - 10_000));
 
@@ -110,7 +110,7 @@ class EventClipServiceTest {
     void failsWithNoRecordingWhenNothingMatchesAfterDeadline() {
         long start = NOW - 200_000;
         long end = NOW - 150_000;
-        String rel = clips.relPathFor(eventId, NOW);
+        String rel = clips.relPathFor(eventId, "客厅", "d1", NOW);
         clips.put(new ClipStore.ClipRecord(eventId, "d1", rel, ClipStore.STATUS_QUEUED,
                 start, end, 0, 0, "", NOW - 210_000, NOW - 200_000));
         Mockito.when(exportService.planRange("d1", start, end))

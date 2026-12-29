@@ -20,5 +20,7 @@ class StorageLayoutContractTest {
         assertTrue(html.contains("归档目录/摄像头名/日期/")
                         && html.contains("归档目录/摄像头名/yyyy-MM-dd/"),
                 "归档目录说明应体现 摄像头名/日期 分目录");
+        assertTrue(html.contains("成片目录/摄像头名称/yyyy-MM-dd/"),
+                "事件成片目录说明应体现 摄像头名称/日期 分目录");
     }
 }
