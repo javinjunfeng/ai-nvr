@@ -80,6 +80,13 @@ public class AudioCaptionService {
         if (cue == null || cue.did().isBlank() || (cue.text().isBlank() && cue.eventType().isBlank())) {
             return;
         }
+        if (!cue.text().isBlank()) {
+            String simplified = ChineseScriptConverter.toSimplified(cue.text());
+            if (!simplified.equals(cue.text())) {
+                cue = new CaptionCue(cue.did(), cue.seq(), cue.startAt(), cue.endAt(),
+                        simplified, cue.language(), cue.confidence(), cue.fin(), cue.eventType());
+            }
+        }
         if (cue.fin() && !cue.text().isBlank()) {
             persist(cue);
         }
@@ -223,6 +230,13 @@ public class AudioCaptionService {
                 try {
                     CaptionCue cue = mapper.readValue(line, CaptionCue.class);
                     if (did.equals(cue.did()) && cue.endAt() >= from && cue.startAt() <= to) {
+                        if (!cue.text().isBlank()) {
+                            String simplified = ChineseScriptConverter.toSimplified(cue.text());
+                            if (!simplified.equals(cue.text())) {
+                                cue = new CaptionCue(cue.did(), cue.seq(), cue.startAt(), cue.endAt(),
+                                        simplified, cue.language(), cue.confidence(), cue.fin(), cue.eventType());
+                            }
+                        }
                         out.add(cue);
                     }
                 } catch (Exception ignore) {
