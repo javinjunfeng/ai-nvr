@@ -173,6 +173,7 @@ java -jar target/ainvr.jar
 - 声音分类模型（AST AudioSet ONNX，约 330MB）与 Whisper ASR 模型（推荐 `ggml-small.bin`）可在设置页分别点击下载，也支持自定义下载地址。
 - 飞牛安装包已内置 `whisper-cli`；如使用源码运行，可通过 `-Dainvr.whisper.cpp=/path/to/whisper-cli` 或环境变量 `AINVR_WHISPER_CLI` 指定可执行文件。
 - 分类使用 5 秒窗口、0.75 秒步进，连续 3 个窗口至少 2 个确认，同类事件冷却 45 秒；设置页会显示分类模型与语音识别是否就绪。
+- 字幕会叠加显示在实时预览、时间轴回放和事件片段回放画面上。
 
 ### 外网分享与画质
 

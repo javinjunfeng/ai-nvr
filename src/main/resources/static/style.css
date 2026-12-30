@@ -723,6 +723,7 @@ button.net.sleep:hover { filter: brightness(1.15); }
 .ev-snapshot-modal { max-width: min(92vw, 900px); }
 .ev-snapshot-modal img { display: block; width: 100%; max-height: 70dvh; object-fit: contain; background: #000; }
 .ev-snapshot-modal video { display: block; width: 100%; max-height: 70dvh; background: #000; border-radius: 8px; }
+.ev-clip-stage { position: relative; }
 @media (max-width: 640px) {
     .ev-grid { grid-template-columns: 1fr; }
     .ev-filters .select { flex: 1 1 44%; min-width: 0; }

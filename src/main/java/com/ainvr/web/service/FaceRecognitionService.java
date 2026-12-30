@@ -403,6 +403,150 @@ public class FaceRecognitionService {
     }
 
     /**
+     * 在整帧中的指定区域（归一化 top/left/bottom/right，通常是人员框）放大后识别人脸。
+     * 用于远景小脸：先在整帧检测人员，再裁出人员区域送入 YuNet，避免 4K 画面缩放后脸部只剩几像素。
+     */
+    public FaceMatch recognizeRegion(byte[] jpeg, float[] normalizedBox) {
+        RecognitionSettings cfg = settingsStore.recognitionSettings();
+        if (!cfg.personRecognitionEnabled() || jpeg == null || jpeg.length == 0) {
+            return null;
+        }
+        synchronized (inferenceLock) {
+            OrtSession det = yunetSession();
+            OrtSession rec = sfaceSession();
+            if (det == null || rec == null) {
+                return null;
+            }
+            try {
+                BufferedImage full = ImageIO.read(new ByteArrayInputStream(jpeg));
+                if (full == null) {
+                    return null;
+                }
+                CropResult crop = cropRegion(full, normalizedBox);
+                if (crop == null) {
+                    return null;
+                }
+                List<FaceBox> faces = detectFaces(crop.image(), 16);
+                if (faces.isEmpty()) {
+                    return null;
+                }
+                FaceBox best = faces.get(0);
+                for (FaceBox f : faces) {
+                    if (f.w() * f.h() > best.w() * best.h()) {
+                        best = f;
+                    }
+                }
+                float[] emb = extractEmbedding(crop.image(), best);
+                MatchResult mr = identities.match(emb, cfg.threshold(), cfg.margin(), "person");
+                float scaleX = crop.scale();
+                float scaleY = crop.scale();
+                return new FaceMatch(crop.x() + best.x() / scaleX,
+                        crop.y() + best.y() / scaleY,
+                        best.w() / scaleX, best.h() / scaleY, best.score(),
+                        full.getWidth(), full.getHeight(),
+                        mr.known(), mr.identityId(), mr.name(), mr.score(), mr.secondScore());
+            } catch (Throwable error) {
+                log.debug("区域人脸识别失败：{}", error.toString());
+                return null;
+            }
+        }
+    }
+
+    /** 在人员区域放大后注册样本，用于从远景事件快照补充身份样本。 */
+    public EnrollResult enrollRegion(String identityId, byte[] jpeg, float[] normalizedBox, String source) {
+        Identity id = identities.get(identityId)
+                .orElseThrow(() -> ApiException.notFound("身份不存在：" + identityId));
+        if (jpeg == null || jpeg.length == 0) {
+            throw ApiException.badRequest("图片内容为空");
+        }
+        synchronized (inferenceLock) {
+            OrtSession det = yunetSession();
+            OrtSession rec = sfaceSession();
+            if (det == null || rec == null) {
+                throw ApiException.badRequest("人脸识别模型未就绪，请先在设置页下载模型或放入 models/ 目录");
+            }
+            try {
+                BufferedImage full = ImageIO.read(new ByteArrayInputStream(jpeg));
+                if (full == null) {
+                    throw ApiException.badRequest("图片格式无法解析");
+                }
+                CropResult crop = cropRegion(full, normalizedBox);
+                if (crop == null) {
+                    throw ApiException.badRequest("人员区域无效，无法裁剪人脸");
+                }
+                List<FaceBox> faces = detectFaces(crop.image(), 16);
+                if (faces.isEmpty()) {
+                    throw ApiException.badRequest("未检测到可用人脸（人脸过小、侧脸或被遮挡）");
+                }
+                FaceBox best = faces.get(0);
+                for (FaceBox f : faces) {
+                    if (f.w() * f.h() > best.w() * best.h()) {
+                        best = f;
+                    }
+                }
+                float[] emb = extractEmbedding(crop.image(), best);
+                byte[] thumb = makeFaceThumb(crop.image(), best);
+                Sample sample = identities.addSample(id.id(), emb, thumb, source).orElseThrow(
+                        () -> new IllegalStateException("保存样本人脸特征失败"));
+                return new EnrollResult(sample, faces.size(), best.score());
+            } catch (ApiException e) {
+                throw e;
+            } catch (Exception e) {
+                throw ApiException.badRequest("人脸注册失败：" + e.getMessage());
+            }
+        }
+    }
+
+    private record CropResult(BufferedImage image, int x, int y, float scale) {
+    }
+
+    /** 裁剪归一化人员框并放大到 640 以内，保持比例；不改变原始画面检测结果。 */
+    private static CropResult cropRegion(BufferedImage full, float[] box) {
+        if (full == null || box == null || box.length != 4) {
+            return null;
+        }
+        float top = Math.max(0f, Math.min(1f, Math.min(box[0], box[2])));
+        float left = Math.max(0f, Math.min(1f, Math.min(box[1], box[3])));
+        float bottom = Math.max(0f, Math.min(1f, Math.max(box[0], box[2])));
+        float right = Math.max(0f, Math.min(1f, Math.max(box[1], box[3])));
+        int x1 = (int) Math.floor(left * full.getWidth());
+        int y1 = (int) Math.floor(top * full.getHeight());
+        int x2 = (int) Math.ceil(right * full.getWidth());
+        int y2 = (int) Math.ceil(bottom * full.getHeight());
+        if (x2 <= x1 || y2 <= y1) {
+            return null;
+        }
+        int padX = Math.max(8, Math.round((x2 - x1) * 0.15f));
+        int padY = Math.max(8, Math.round((y2 - y1) * 0.15f));
+        x1 = Math.max(0, x1 - padX);
+        y1 = Math.max(0, y1 - padY);
+        x2 = Math.min(full.getWidth(), x2 + padX);
+        y2 = Math.min(full.getHeight(), y2 + padY);
+        int w = x2 - x1;
+        int h = y2 - y1;
+        if (w < 24 || h < 24) {
+            return null;
+        }
+        float scale = 1f;
+        int max = Math.max(w, h);
+        if (max < 640) {
+            scale = Math.min(3f, 640f / max);
+        }
+        int dw = Math.max(1, Math.round(w * scale));
+        int dh = Math.max(1, Math.round(h * scale));
+        BufferedImage out = new BufferedImage(dw, dh, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = out.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                    RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.drawImage(full.getSubimage(x1, y1, w, h), 0, 0, dw, dh, null);
+        } finally {
+            g.dispose();
+        }
+        return new CropResult(out, x1, y1, dw / (float) w);
+    }
+
+    /**
      * 从一张图片注册身份样本：检测人脸取最大一张 → 提取特征 → 保存样本与缩略图。
      */
     public EnrollResult enroll(String identityId, byte[] jpeg, String source) {

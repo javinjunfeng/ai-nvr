@@ -55,6 +55,7 @@
         evCollapsePending: false, settingsLoadedAt: 0,
         // v2.4.0 事件检索/独立成片：筛选 facets、片段轮询定时器、当前播放片段 id
         evFacets: null, evClipTimer: null, evClipEventId: 0,
+        evClipCaptionCues: [], evClipCaptionStartMs: 0, evClipCaptionIndex: -1,
         // v1.2.14：首页摄像头卡片的最近画面变动快照（did -> 事件数组 / id -> 事件 / 数据签名 / 跳转筛选）
         camRecent: {}, camRecentIndex: {}, camRecentSig: null, evPendingDid: '',
         // v1.2.8：PTZ 操作时临时切 JPEG 兼容帧，操作停止后自动切回 HLS
@@ -2372,7 +2373,7 @@
             document.querySelectorAll('#identityEventPick .identity-ev-check:checked')
         ).map(function (c) { return Number(c.value); });
         if (!ids.length) { toast('请先勾选监控事件快照', 'err'); return; }
-        var ok = 0, fail = 0;
+        var ok = 0, fail = 0, firstError = '';
         for (var i = 0; i < ids.length; i++) {
             try {
                 await api('api/identities/' + encodeURIComponent(id) + '/samples', {
@@ -2380,9 +2381,12 @@
                     body: JSON.stringify({ eventId: ids[i] })
                 });
                 ok++;
-            } catch (e) { fail++; }
+            } catch (e) {
+                fail++;
+                if (!firstError) firstError = e.message || '未知错误';
+            }
         }
-        toast('事件快照加入完成：成功 ' + ok + ' 张' + (fail ? '，失败 ' + fail + ' 张' : ''), ok ? 'ok' : 'err');
+        toast('事件快照加入完成：成功 ' + ok + ' 张' + (fail ? '，失败 ' + fail + ' 张：' + firstError : ''), ok ? 'ok' : 'err');
         loadIdentities();
     }
 
@@ -6571,6 +6575,10 @@
         var e = findEvRow(id);
         if (!e) { toast('未找到该事件片段', 'err'); return; }
         state.evClipEventId = id;
+        state.evClipCaptionCues = [];
+        state.evClipCaptionIndex = -1;
+        state.evClipCaptionStartMs = Number(e.clipStartMs || e.createdAt || 0);
+        clearCaption('evClipCaption');
         var v = $('evClipVideo');
         $('evClipTitle').textContent = (e.deviceName || e.did) + ' · 事件片段';
         $('evClipHint').textContent = '浏览器不支持 H.265 时请点击「下载片段」后用本地播放器观看。';
@@ -6580,9 +6588,45 @@
         v.onerror = function () {
             $('evClipHint').textContent = '当前浏览器无法直接播放该 H.265 片段，请点击「下载片段」后使用本地播放器观看。';
         };
+        v.ontimeupdate = updateEvClipCaption;
         v.src = evClipUrl(e);
         $('evClipModal').hidden = false;
+        loadEvClipCaptions(e);
         try { v.play().catch(function () { /* 自动播放被拦截时用户手动点播放 */ }); } catch (err) { /* ignore */ }
+    }
+
+    async function loadEvClipCaptions(e) {
+        var start = Number(e.clipStartMs || 0);
+        var end = Number(e.clipEndMs || 0);
+        if (!e.did || !start || !end) return;
+        try {
+            var data = await api('api/audio/captions?did=' + encodeURIComponent(e.did)
+                + '&fromMs=' + start + '&toMs=' + end + '&limit=2000');
+            if (state.evClipEventId !== e.id) return;
+            state.evClipCaptionCues = (data.items || []).filter(function (c) { return c.text; }).map(function (c) {
+                return { startAt: Number(c.startAt), endAt: Number(c.endAt), text: c.text, final: c.final !== false };
+            });
+            updateEvClipCaption();
+        } catch (err) {
+            state.evClipCaptionCues = [];
+        }
+    }
+
+    function updateEvClipCaption() {
+        var v = $('evClipVideo');
+        if (!v || $('evClipModal').hidden) return;
+        var now = state.evClipCaptionStartMs + Math.max(0, v.currentTime || 0) * 1000;
+        var cue = null;
+        for (var i = 0; i < state.evClipCaptionCues.length; i++) {
+            var item = state.evClipCaptionCues[i];
+            if (item.startAt <= now && now <= item.endAt) { cue = item; break; }
+        }
+        if (!cue) { clearCaption('evClipCaption'); state.evClipCaptionIndex = -1; return; }
+        var idx = state.evClipCaptionCues.indexOf(cue);
+        if (idx !== state.evClipCaptionIndex) {
+            state.evClipCaptionIndex = idx;
+            showCaption('evClipCaption', cue.text, !cue.final, 1e9);
+        }
     }
 
     function closeEvClip() {
@@ -6595,6 +6639,9 @@
         }
         $('evClipModal').hidden = true;
         state.evClipEventId = 0;
+        state.evClipCaptionCues = [];
+        state.evClipCaptionIndex = -1;
+        clearCaption('evClipCaption');
     }
 
     function downloadEvClip(id) {

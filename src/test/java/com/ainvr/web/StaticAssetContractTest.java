@@ -55,7 +55,7 @@ class StaticAssetContractTest {
     @Test
     void annotationAndIdentityTestsAreAvailableWithoutRecordingEvents() throws Exception {
         String html = resource("index.html");
-        int app = html.indexOf("app.js?v=130");
+        int app = html.indexOf("app.js?v=131");
         for (String file : java.util.List.of("annotations.js", "identity-test.js")) {
             int script = html.indexOf(file + "?v=128");
             assertTrue(script >= 0 && script < app, file);
@@ -75,8 +75,8 @@ class StaticAssetContractTest {
     void presenceControlsAndEventTypesArePackaged() throws Exception {
         String html = resource("index.html");
         String js = resource("presence.js");
-        assertTrue(html.contains("style.css?v=129"));
-        assertTrue(html.contains("presence.js?v=126") && html.indexOf("presence.js") < html.indexOf("app.js?v=130"));
+        assertTrue(html.contains("style.css?v=130"));
+        assertTrue(html.contains("presence.js?v=126") && html.indexOf("presence.js") < html.indexOf("app.js?v=131"));
         for (String field : java.util.List.of("setStationaryEnabled", "setLoiteringEnabled", "setStationarySec",
                 "setLoiteringSec", "setPresenceSampleSec", "setPresenceAllDids", "setPresenceDids", "btnSavePresence")) {
             assertTrue(html.contains("id=\"" + field + "\"") && js.contains("$('" + field + "')"), field);
@@ -90,6 +90,17 @@ class StaticAssetContractTest {
     }
 
     @Test
+    void eventClipPlaybackLoadsAudioCaptions() throws Exception {
+        String html = resource("index.html");
+        String js = resource("app.js");
+        String css = resource("style.css");
+        assertTrue(html.contains("id=\"evClipCaption\""));
+        assertTrue(js.contains("function loadEvClipCaptions") && js.contains("function updateEvClipCaption"));
+        assertTrue(js.contains("api/audio/captions?did="));
+        assertTrue(css.contains(".ev-clip-stage { position: relative; }"));
+    }
+
+    @Test
     void overlayBackNavigationAssetsArePackaged() throws Exception {
         String html = resource("index.html");
         String js = resource("app.js");
@@ -97,7 +108,7 @@ class StaticAssetContractTest {
         for (String module : java.util.List.of("api.js", "format.js", "dashboard.js")) {
             assertFalse(resource(module).isBlank());
             String version = module.equals("api.js") ? "?v=129" : "?v=125";
-            assertTrue(html.indexOf(module + version) >= 0 && html.indexOf(module) < html.indexOf("app.js?v=130"));
+            assertTrue(html.indexOf(module + version) >= 0 && html.indexOf(module) < html.indexOf("app.js?v=131"));
         }
 
         assertTrue(html.contains("btnPreviewBack"), "预览弹层缺少应用内返回按钮");

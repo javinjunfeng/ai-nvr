@@ -249,9 +249,10 @@ public class AiDetectService {
                 || !settingsStore.recognitionSettings().personRecognitionEnabled()) {
             return null;
         }
-        boolean faceAlreadyDetected = current.stream()
-                .anyMatch(item -> "person".equals(item.get("identityKind")));
-        if (faceAlreadyDetected) {
+        boolean knownAlreadyDetected = current.stream()
+                .anyMatch(item -> Boolean.TRUE.equals(item.get("known"))
+                        || (item.get("identityId") instanceof String id && !id.isBlank()));
+        if (knownAlreadyDetected) {
             return null;
         }
         EventStore.AlarmEvent event = events.find(eventId).orElse(null);
@@ -266,14 +267,32 @@ public class AiDetectService {
             }
             List<Map<String, Object>> retried = new ArrayList<>(detectAndRecognize(highRes));
             if (retried.isEmpty()) {
-                mergeFaces(retried, faceRecognition.recognize(highRes), true);
-            }
-            if (retried.isEmpty()) {
                 return null;
             }
-            boolean faceDetected = retried.stream()
-                    .anyMatch(item -> "person".equals(item.get("identityKind")));
-            return faceDetected ? new HighResolutionResult(highRes, retried) : null;
+            // 整帧检测后仍没有已知身份时，按人员框裁出小区域放大再识别，
+            // 解决 4K 画面整体缩放后远景小脸只剩几像素的问题。
+            for (Map<String, Object> detection : retried) {
+                if (!"person".equals(detection.get("type"))) {
+                    continue;
+                }
+                if (Boolean.TRUE.equals(detection.get("known"))
+                        || (detection.get("identityId") instanceof String id && !id.isBlank())) {
+                    break;
+                }
+                float[] box = boxOf(detection);
+                if (box == null) {
+                    continue;
+                }
+                FaceRecognitionService.FaceMatch regionMatch =
+                        faceRecognition.recognizeRegion(highRes, box);
+                if (regionMatch != null && regionMatch.known()) {
+                    putIdentity(detection, regionMatch);
+                }
+            }
+            boolean knownFaceDetected = retried.stream()
+                    .anyMatch(item -> Boolean.TRUE.equals(item.get("known"))
+                            || (item.get("identityId") instanceof String id && !id.isBlank()));
+            return knownFaceDetected ? new HighResolutionResult(highRes, retried) : null;
         } catch (Throwable error) {
             log.debug("高分辨率人脸识别重试跳过 eventId={}：{}", eventId, error.toString());
             return null;

@@ -461,6 +461,8 @@ public class EventsController {
         m.put("clipStatus", clip == null ? "none" : clip.status());
         m.put("clipUrl", clip != null && clip.ready() ? "/api/events/" + e.id() + "/clip" : "");
         m.put("clipDurationMs", clip == null ? 0L : clip.durationMs());
+        m.put("clipStartMs", clip == null ? 0L : clip.startMs());
+        m.put("clipEndMs", clip == null ? 0L : clip.endMs());
         m.put("clipError", clip == null || clip.error() == null ? "" : clip.error());
         return m;
     }

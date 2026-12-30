@@ -65,7 +65,11 @@ public class MotionDetector {
     /** 全局曝光变化至少达到该亮度差，才进入光照变化判定。 */
     static final int LIGHT_SHIFT_MIN = 12;
     /** 扣除全局亮度偏移后，8×8 灰度平均残差低于该值视为光照变化。 */
-    static final int LIGHT_RESIDUAL_MAX = 10;
+    static final int LIGHT_RESIDUAL_MAX = 18;
+    /** 亮度显著变化时，若画面结构仍高度相关（如局部补光灯照亮门口）也按光照变化忽略。 */
+    static final double LIGHT_CORRELATION_MIN = 0.45;
+    /** 光照变化后至少稳定这么久再恢复判定，避开感应灯连续亮灭的过渡帧。 */
+    static final long LIGHT_SETTLE_MS = 6_000L;
     private static final int HASH_BITS = 64;
 
     private final LiveFrameService frames;
@@ -229,6 +233,7 @@ public class MotionDetector {
             one.put("excludedBlocks", s.excludedBlocks);
             one.put("cooldownRemainingSec", remainingSec(s.lastEventAtMs + cfg.cooldownMs(), now));
             one.put("silentRemainingSec", remainingSec(s.silentUntilMs, now));
+            one.put("lightChangeRemainingSec", remainingSec(s.lightChangeUntilMs, now));
             one.put("lastError", s.lastError);
             perDevice.put(e.getKey(), one);
         }
@@ -345,7 +350,16 @@ public class MotionDetector {
         }
 
         boolean cooled = now - s.lastEventAtMs >= cfg.cooldownMs();
+        if (now < s.lightChangeUntilMs) {
+            // 感应灯亮灭往往持续数帧：稳定期内持续跟随基准，避免过渡帧被累计确认。
+            setBaseline(s, h);
+            s.confirm = 0;
+            s.lastError = "光照变化稳定中，已忽略";
+            return new SampleResult(did, 0, cfg.threshold(), h.luma(), 0, false,
+                    false, remainingSec(s.lastEventAtMs + cfg.cooldownMs(), now), 0L, s.lastError);
+        }
         if (isGlobalLightChange(s, h)) {
+            s.lightChangeUntilMs = now + LIGHT_SETTLE_MS;
             setBaseline(s, h);
             s.confirm = 0;
             s.lastError = "全局光照变化已忽略";
@@ -476,7 +490,35 @@ public class MotionDetector {
         for (int i = 0; i < gray.length; i++) {
             residual += Math.abs((gray[i] - baseline[i]) - shift);
         }
-        return residual / (double) gray.length <= LIGHT_RESIDUAL_MAX;
+        if (residual / (double) gray.length <= LIGHT_RESIDUAL_MAX) {
+            return true;
+        }
+        // 局部光照（门口感应灯、补光灯）会让部分格子亮度改变，残差可能超过阈值，
+        // 但画面结构仍与基准高度相关；真实人员/物体进入会造成结构相关性明显下降。
+        return correlation(baseline, gray) >= LIGHT_CORRELATION_MIN;
+    }
+
+    /** 64 维灰度向量的皮尔逊相关系数；任一方向方差为 0 时按“结构相同”返回 1。 */
+    private static double correlation(int[] a, int[] b) {
+        double ma = 0, mb = 0;
+        for (int i = 0; i < a.length; i++) {
+            ma += a[i];
+            mb += b[i];
+        }
+        ma /= a.length;
+        mb /= b.length;
+        double va = 0, vb = 0, cov = 0;
+        for (int i = 0; i < a.length; i++) {
+            double da = a[i] - ma;
+            double db = b[i] - mb;
+            va += da * da;
+            vb += db * db;
+            cov += da * db;
+        }
+        if (va <= 1e-9 || vb <= 1e-9) {
+            return 1.0;
+        }
+        return cov / Math.sqrt(va * vb);
     }
 
     /** 一次采样的完整判定明细，便于调参时解释「为什么触发 / 为什么没触发」。 */
@@ -496,6 +538,7 @@ public class MotionDetector {
         volatile long silentUntilMs = 0;
         long lastSampleAtMs = 0;
         long lastMotionAtMs = 0;
+        long lightChangeUntilMs = 0;
         long samples = 0;
         long triggered = 0;
         double lastScore = 0;

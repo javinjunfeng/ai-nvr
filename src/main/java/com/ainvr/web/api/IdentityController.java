@@ -122,7 +122,9 @@ public class IdentityController {
         }
         byte[] jpeg;
         String source;
+        EventStore.AlarmEvent event = null;
         if (req.eventId() != null) {
+            event = events.find(req.eventId()).orElse(null);
             try {
                 jpeg = events.snapshot(req.eventId());
             } catch (Exception e) {
@@ -143,14 +145,66 @@ public class IdentityController {
         if ("cat".equals(ident.kind())) {
             return addCatSample(ident, jpeg, source);
         }
-        FaceRecognitionService.EnrollResult r = faceRecognition.enroll(id, jpeg, source);
+        FaceRecognitionService.EnrollResult r;
+        try {
+            r = faceRecognition.enroll(id, jpeg, source);
+        } catch (ApiException fullFrameError) {
+            // 监控远景中的人脸在整帧缩放到 640 后可能只剩几像素：
+            // 先按人员框裁剪放大再试一次，仍失败才把原始错误返回给前端。
+            r = null;
+            List<Map<String, Object>> detections = event == null || event.detections() == null
+                    ? List.of() : event.detections();
+            if (detections.stream().noneMatch(d -> "person".equals(d.get("type")))) {
+                try {
+                    detections = aiDetectService.detectObjects(jpeg);
+                } catch (Exception ignored) {
+                    detections = List.of();
+                }
+            }
+            for (Map<String, Object> detection : detections) {
+                if (!"person".equals(detection.get("type"))) {
+                    continue;
+                }
+                float[] box = boxOf(detection);
+                if (box == null) {
+                    continue;
+                }
+                try {
+                    r = faceRecognition.enrollRegion(id, jpeg, box, source + "-region");
+                    break;
+                } catch (ApiException ignored) {
+                    // 继续尝试画面中的下一个人
+                }
+            }
+            if (r == null) {
+                throw fullFrameError;
+            }
+        }
+        return sampleResult(id, r);
+    }
+
+    private Map<String, Object> sampleResult(String identityId, FaceRecognitionService.EnrollResult r) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("ok", true);
         m.put("sampleId", r.sample().id());
         m.put("faceCount", r.faceCount());
         m.put("faceScore", Math.round(r.faceScore() * 1000) / 1000.0);
-        m.put("identity", present(identities.get(id).orElseThrow()));
+        m.put("identity", present(identities.get(identityId).orElseThrow()));
         return m;
+    }
+
+    private static float[] boxOf(Map<String, Object> detection) {
+        Object boxObj = detection.get("box");
+        if (!(boxObj instanceof List<?> box) || box.size() != 4) {
+            return null;
+        }
+        try {
+            return new float[]{
+                    ((Number) box.get(0)).floatValue(), ((Number) box.get(1)).floatValue(),
+                    ((Number) box.get(2)).floatValue(), ((Number) box.get(3)).floatValue()};
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /** 猫样本注册：先用粗目标检测定位最大猫框，再交给猫特征模型注册。 */

@@ -126,6 +126,20 @@ class MotionDetectorTest {
         return encode(img);
     }
 
+    /** 同一场景仅左半幅被补光灯照亮：残差可能超阈值，但结构相关性高，应按光照变化忽略。 */
+    private static byte[] localLightScene() throws IOException {
+        BufferedImage img = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 64; y++) {
+            for (int x = 0; x < 64; x++) {
+                int texture = ((x / 4 + y / 4) & 1) == 0 ? 12 : -12;
+                int base = 24 + (x * 3 + y * 5) % 180 + texture;
+                int luminance = x < 38 ? Math.min(255, base + 55) : base;
+                img.setRGB(x, y, new Color(luminance, luminance, luminance).getRGB());
+            }
+        }
+        return encode(img);
+    }
+
     private static byte[] texturedScene(boolean bright) throws IOException {
         BufferedImage img = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
         for (int y = 0; y < 64; y++) {
@@ -286,6 +300,21 @@ class MotionDetectorTest {
         tickAfter(1000);
 
         assertEquals(0, events.size(), "同一场景整体变亮不应产生画面变化事件");
+    }
+
+    @Test
+    void localLightPoolChangeInSameSceneDoesNotTriggerMotion() throws Exception {
+        config.set(cfg(true, 0.12, 1, 5, 2, 0));
+        currentFrame.set(texturedScene(false));
+        tickAfter(1000);
+        tickAfter(1000);
+
+        currentFrame.set(localLightScene());
+        for (int i = 0; i < 4; i++) {
+            tickAfter(1000);
+        }
+
+        assertEquals(0, events.size(), "门口感应灯只照亮局部画面时不应产生画面变化事件");
     }
 
     @Test
