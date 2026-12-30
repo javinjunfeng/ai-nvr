@@ -5,6 +5,7 @@ import com.ainvr.store.AudioSettings;
 import com.ainvr.store.DataDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
@@ -39,6 +40,7 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
     private static final String WINDOWS_EXE = ".exe";
 
     private final AppSettingsStore settings;
+    private final SubtitleTranslationService translation;
     private final AtomicLong invokeCount = new AtomicLong();
     private final AtomicLong successCount = new AtomicLong();
     private volatile long lastInvokeAt;
@@ -48,7 +50,14 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
     private volatile String lastText = "";
 
     public LocalWhisperSpeechToTextService(AppSettingsStore settings) {
+        this(settings, null);
+    }
+
+    @Autowired
+    public LocalWhisperSpeechToTextService(AppSettingsStore settings,
+                                           SubtitleTranslationService translation) {
         this.settings = settings;
+        this.translation = translation;
     }
 
     @Override
@@ -172,6 +181,9 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
                 lastError = "已过滤疑似幻听文本：" + (text.length() > 80 ? text.substring(0, 80) : text);
                 log.debug("忽略 whisper 疑似幻听文本：{}", text);
                 return Optional.empty();
+            }
+            if (translation != null) {
+                text = translation.translate(text);
             }
             lastError = "";
             lastText = text;

@@ -2574,8 +2574,50 @@
             }
             $('setAudioRetention').value = a.retentionDays == null ? 30 : a.retentionDays;
             $('setAudioHint').textContent = audioStatusText(a);
+            loadTranslationSettings();
         } catch (e) {
             if ($('setAudioHint')) $('setAudioHint').textContent = '读取音频设置失败：' + e.message;
+        }
+    }
+
+    async function loadTranslationSettings() {
+        try {
+            var t = await api('api/audio/translation');
+            if ($('setTranslationEnabled')) $('setTranslationEnabled').checked = !!t.enabled;
+            if ($('setTranslationUrl')) $('setTranslationUrl').value = t.url || '';
+            if ($('setTranslationModel')) $('setTranslationModel').value = t.model || '';
+            if ($('setTranslationApiKey')) $('setTranslationApiKey').value = '';
+            if ($('setTranslationPrompt')) $('setTranslationPrompt').value = t.prompt || '';
+            if ($('setTranslationState')) {
+                var state = t.enabled ? '已启用' : '未启用';
+                if (t.apiKeySet) state += '，已保存 API Key（留空保持不变）';
+                if (t.lastError) state += '；最近错误：' + t.lastError;
+                else if (t.successCount) state += '；成功翻译 ' + t.successCount + ' 次';
+                $('setTranslationState').textContent = state;
+            }
+        } catch (e) {
+            if ($('setTranslationState')) $('setTranslationState').textContent = '读取翻译设置失败：' + e.message;
+        }
+    }
+
+    async function saveTranslationSettings() {
+        var body = {
+            enabled: $('setTranslationEnabled').checked,
+            url: $('setTranslationUrl').value.trim(),
+            model: $('setTranslationModel').value.trim(),
+            apiKey: $('setTranslationApiKey').value.trim(),
+            prompt: $('setTranslationPrompt').value.trim()
+        };
+        try {
+            var t = await api('api/audio/translation', {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            if ($('setTranslationState')) $('setTranslationState').textContent = t.enabled ? '已启用' : '未启用';
+            toast('本地翻译设置已保存', 'ok');
+            await loadTranslationSettings();
+        } catch (e) {
+            toast('保存翻译设置失败：' + e.message, 'err');
         }
     }
 
@@ -8507,6 +8549,7 @@
         $('btnSaveHls').addEventListener('click', saveHls);
         $('btnSaveShare').addEventListener('click', saveShare);
         if ($('btnSaveAudio')) $('btnSaveAudio').addEventListener('click', saveAudioSettings);
+        if ($('btnSaveTranslation')) $('btnSaveTranslation').addEventListener('click', saveTranslationSettings);
         if ($('btnAudioClassifierDownload')) $('btnAudioClassifierDownload').addEventListener('click', function () { downloadAudioModel('classifier'); });
         if ($('btnAudioAsrDownload')) $('btnAudioAsrDownload').addEventListener('click', function () { downloadAudioModel('asr'); });
         $('btnSavePw').addEventListener('click', changeAccessPassword);

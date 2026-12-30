@@ -62,6 +62,11 @@ public class AppSettingsStore {
     private static final String KEY_SHARE_PAGE_RELOAD_SEC = "sharePageReloadSec";
     private static final String KEY_SHARE_CONFIG_POLL_SEC = "shareConfigPollSec";
     private static final String KEY_SHARE_PUBLIC_BASE_URL = "sharePublicBaseUrl";
+    private static final String KEY_TRANSLATION_ENABLED = "subtitleTranslationEnabled";
+    private static final String KEY_TRANSLATION_URL = "subtitleTranslationUrl";
+    private static final String KEY_TRANSLATION_MODEL = "subtitleTranslationModel";
+    private static final String KEY_TRANSLATION_API_KEY = "subtitleTranslationApiKey";
+    private static final String KEY_TRANSLATION_PROMPT = "subtitleTranslationPrompt";
 
     /** 按 DID 的取流清晰度覆盖：{@code {did: "0|1|2|3"}}，未配置=按型号自动。 */
     private static final String KEY_DEVICE_QUALITY = "deviceQuality";
@@ -335,6 +340,48 @@ public class AppSettingsStore {
         putOrRemove(m, KEY_SHARE_SSE_HEARTBEAT_SEC, sseHeartbeatSec);
         putOrRemove(m, KEY_SHARE_PAGE_RELOAD_SEC, pageReloadSec);
         putOrRemove(m, KEY_SHARE_CONFIG_POLL_SEC, configPollSec);
+        persist(m);
+    }
+
+    // ===================== 方言→普通话本地翻译 =====================
+
+    public boolean subtitleTranslationEnabled() {
+        return Boolean.TRUE.equals(getBoolean(KEY_TRANSLATION_ENABLED));
+    }
+
+    public String subtitleTranslationUrl() {
+        Object v = snapshot().get(KEY_TRANSLATION_URL);
+        String s = v == null ? "" : String.valueOf(v).trim();
+        return s.isEmpty() ? "http://127.0.0.1:11434/v1/chat/completions" : s;
+    }
+
+    public String subtitleTranslationModel() {
+        Object v = snapshot().get(KEY_TRANSLATION_MODEL);
+        String s = v == null ? "" : String.valueOf(v).trim();
+        return s.isEmpty() ? "qwen2.5:3b" : s;
+    }
+
+    public String subtitleTranslationApiKey() {
+        Object v = snapshot().get(KEY_TRANSLATION_API_KEY);
+        return v == null ? "" : String.valueOf(v).trim();
+    }
+
+    public String subtitleTranslationPrompt() {
+        Object v = snapshot().get(KEY_TRANSLATION_PROMPT);
+        String s = v == null ? "" : String.valueOf(v).trim();
+        return s.isEmpty()
+                ? "你是字幕翻译器。把用户给出的口语或方言文本翻译成自然、简洁的普通话简体中文。保持原意，不解释、不扩写，只输出译文。"
+                : s;
+    }
+
+    public synchronized void saveSubtitleTranslation(boolean enabled, String url, String model,
+                                                     String apiKey, String prompt) {
+        Map<String, Object> m = all();
+        putOrRemove(m, KEY_TRANSLATION_ENABLED, enabled ? Boolean.TRUE : null);
+        putOrRemove(m, KEY_TRANSLATION_URL, url == null || url.isBlank() ? null : url.trim());
+        putOrRemove(m, KEY_TRANSLATION_MODEL, model == null || model.isBlank() ? null : model.trim());
+        putOrRemove(m, KEY_TRANSLATION_API_KEY, apiKey == null || apiKey.isBlank() ? null : apiKey.trim());
+        putOrRemove(m, KEY_TRANSLATION_PROMPT, prompt == null || prompt.isBlank() ? null : prompt.trim());
         persist(m);
     }
 

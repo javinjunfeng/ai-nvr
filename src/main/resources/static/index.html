@@ -764,7 +764,23 @@
                     <p class="muted small" id="setAudioClassifierState"></p>
                     <div class="set-edit audio-model-row"><label for="setAudioAsrUrl">Whisper ASR 模型下载地址</label><input type="text" id="setAudioAsrUrl" placeholder="留空使用推荐地址"><button class="btn" id="btnAudioAsrDownload" type="button">下载 ASR 模型</button></div>
                     <p class="muted small" id="setAudioAsrState"></p>
-                    <p class="muted small">推荐参数：分类模型 5 秒窗口、0.75 秒步进、阈值 0.75，连续 3 个窗口至少 2 个确认，冷却 45 秒。ASR 推荐 whisper.cpp base（速度更快，适合实时字幕）、自动语言、CPU 线程 2、静音 500 毫秒结束分段。粤语请选择「粤语」；四川话、上海话、闽南语等暂无独立语言码，会按中文识别，暂不做方言→普通话的语义翻译。</p>
+                    <p class="muted small">推荐参数：分类模型 5 秒窗口、0.75 秒步进、阈值 0.75，连续 3 个窗口至少 2 个确认，冷却 45 秒。ASR 推荐 whisper.cpp base（速度更快，适合实时字幕）、自动语言、CPU 线程 2、静音 500 毫秒结束分段。粤语请选择「粤语」；四川话、上海话、闽南语等暂无独立语言码，会按中文识别。</p>
+                    <details class="mqtt-adv">
+                        <summary class="muted small">本地翻译模型（方言 → 普通话，可选）</summary>
+                        <label class="ev-switch"><input type="checkbox" id="setTranslationEnabled"> 启用本地翻译</label>
+                        <label for="setTranslationUrl">OpenAI 兼容接口地址</label>
+                        <input type="text" id="setTranslationUrl" placeholder="http://127.0.0.1:11434/v1/chat/completions">
+                        <label for="setTranslationModel">模型名</label>
+                        <input type="text" id="setTranslationModel" placeholder="qwen2.5:3b">
+                        <label for="setTranslationApiKey">API Key（本地 Ollama 可留空）</label>
+                        <input type="password" id="setTranslationApiKey" autocomplete="new-password" placeholder="可留空">
+                        <label for="setTranslationPrompt">翻译提示词</label>
+                        <input type="text" id="setTranslationPrompt" placeholder="留空使用默认：转换为普通话简体中文">
+                        <div class="set-actions">
+                            <button class="btn primary" id="btnSaveTranslation" type="button">保存翻译设置</button>
+                        </div>
+                        <p class="muted small" id="setTranslationState"></p>
+                    </details>
                     <div class="set-edit"><label for="setAudioRetention">音频事件与字幕保留天数</label><input type="number" id="setAudioRetention" min="0" max="3650" step="1"><span class="muted small">0 表示永久保存</span></div>
                     <div class="set-actions"><button class="btn primary" id="btnSaveAudio" type="button">保存音频设置</button><span id="setAudioState" class="muted small" role="status"></span></div>
                     <p class="muted small" id="setAudioHint" role="status"></p>
@@ -1442,6 +1458,6 @@
 <script src="presence.js?v=126"></script>
 <script src="annotations.js?v=128"></script>
 <script src="identity-test.js?v=128"></script>
-<script src="app.js?v=135"></script>
+<script src="app.js?v=136"></script>
 </body>
 </html>

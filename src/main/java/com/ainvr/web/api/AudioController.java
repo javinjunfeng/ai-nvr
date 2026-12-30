@@ -21,20 +21,23 @@ public class AudioController {
     private final AudioAnalysisService audio;
     private final com.ainvr.web.service.SpeechToTextService speech;
     private final com.ainvr.web.service.AudioModelService models;
+    private final com.ainvr.web.service.SubtitleTranslationService translation;
 
     public AudioController(AppSettingsStore settings, AudioAnalysisService audio,
                            com.ainvr.web.service.SpeechToTextService speech) {
-        this(settings, audio, speech, new com.ainvr.web.service.AudioModelService(settings));
+        this(settings, audio, speech, new com.ainvr.web.service.AudioModelService(settings), null);
     }
 
     @Autowired
     public AudioController(AppSettingsStore settings, AudioAnalysisService audio,
                            com.ainvr.web.service.SpeechToTextService speech,
-                           com.ainvr.web.service.AudioModelService models) {
+                           com.ainvr.web.service.AudioModelService models,
+                           com.ainvr.web.service.SubtitleTranslationService translation) {
         this.settings = settings;
         this.audio = audio;
         this.speech = speech;
         this.models = models;
+        this.translation = translation;
     }
 
     @GetMapping("/config")
@@ -120,6 +123,33 @@ public class AudioController {
     @GetMapping("/asr/status")
     public Map<String, Object> asrStatus() {
         return speech.status();
+    }
+
+    @GetMapping("/translation")
+    public Map<String, Object> translation() {
+        return translation == null ? Map.of("enabled", false) : translation.status();
+    }
+
+    @PutMapping("/translation")
+    public Map<String, Object> saveTranslation(@RequestBody(required = false) Map<String, Object> body) {
+        if (translation == null) {
+            throw ApiException.badRequest("本地翻译服务未装配");
+        }
+        Map<String, Object> m = body == null ? Map.of() : body;
+        String apiKey = text(m, "apiKey", "");
+        if (apiKey.isBlank()) {
+            apiKey = settings.subtitleTranslationApiKey();
+        }
+        try {
+            return translation.save(
+                    bool(m, "enabled", false),
+                    text(m, "url", ""),
+                    text(m, "model", ""),
+                    apiKey,
+                    text(m, "prompt", ""));
+        } catch (IllegalArgumentException error) {
+            throw ApiException.badRequest(error.getMessage());
+        }
     }
 
     private static boolean bool(Map<String, Object> m, String key, boolean fallback) {
