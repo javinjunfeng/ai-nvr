@@ -284,7 +284,8 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
         if (lower.contains("字幕by") || lower.contains("字幕由") || lower.contains("索兰娅")
                 || lower.contains("amara.org") || lower.contains("请不吝点赞")
                 || (lower.contains("订阅") && lower.contains("转发"))
-                || lower.contains("thanks for watching") || lower.contains("subscribe")) {
+                || (lower.contains("subscribe"))
+                || (lower.matches(".*(thanks|thank you|thx).*watching.*"))) {
             return true;
         }
         if (compact.matches("^[（(].*[)）]$") && compact.matches(".*(字幕|subtitle|amara).*")) {

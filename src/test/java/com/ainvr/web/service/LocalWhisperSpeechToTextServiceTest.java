@@ -67,6 +67,7 @@ class LocalWhisperSpeechToTextServiceTest {
         assertTrue(LocalWhisperSpeechToTextService.isLikelyHallucination("(字幕by索兰娅)"));
         assertTrue(LocalWhisperSpeechToTextService.isLikelyHallucination("呃呃呃呃呃呃"));
         assertTrue(LocalWhisperSpeechToTextService.isLikelyHallucination("请不吝点赞 订阅 转发"));
+        assertTrue(LocalWhisperSpeechToTextService.isLikelyHallucination("thx for watching"));
         assertFalse(LocalWhisperSpeechToTextService.isLikelyHallucination("你好，今天天气不错"));
     }
 
