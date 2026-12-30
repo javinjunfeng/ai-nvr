@@ -1,10 +1,12 @@
 package com.ainvr.web.service;
 
+import com.ainvr.store.AppSettingsStore;
 import com.ainvr.store.DataDir;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,6 +41,23 @@ class AudioCaptionServiceTest {
                 1_700_000_001_000L, 20).contains("00:00:00.000 --> 00:00:00.900"));
         assertTrue(service.srt("cam", 1_700_000_000_000L,
                 1_700_000_001_000L, 20).contains("00:00:00,000 --> 00:00:00,900"));
+        service.shutdown();
+    }
+
+    @Test
+    void persistsUnderConfiguredMonitorDataRoot() throws Exception {
+        System.setProperty("ainvr.data.dir", temp.toString());
+        DataDir.resetForTest();
+        Path mediaRoot = temp.resolve("media");
+        AppSettingsStore settings = new AppSettingsStore(temp);
+        settings.saveMonitorDataRoot(mediaRoot.toString());
+        AudioCaptionService service = new AudioCaptionService(settings);
+        service.publish(new AudioCaptionService.CaptionCue("cam", 1, 1_700_000_000_000L,
+                1_700_000_001_000L, "你好世界", "zh", 0.9, true));
+        Path dayDir = mediaRoot.resolve("字幕");
+        assertTrue(Files.isDirectory(dayDir), "字幕应写入监控数据根目录/字幕");
+        assertEquals(1, service.query("cam", 1_700_000_000_000L,
+                1_700_000_010_000L, 10).size());
         service.shutdown();
     }
 

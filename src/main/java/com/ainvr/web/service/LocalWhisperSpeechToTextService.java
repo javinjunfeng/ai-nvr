@@ -130,6 +130,10 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
             command.add("-nth");
             command.add("0.75");
             command.add("-nf");
+            if (language != null && (language.contains("zh") || language.contains("yue"))) {
+                command.add("--prompt");
+                command.add("请用普通话简体中文转写；如为方言，请尽量转换为普通话表达。");
+            }
             command.add("-otxt");
             command.add("-of");
             command.add(prefix.toString());
