@@ -41,6 +41,8 @@ public class AppSettingsStore {
 
     private static final String SETTINGS_FILE = "settings.json";
     private static final String KEY_RECORDING_DIR = "recordingDir";
+    /** 监控数据根目录：录像/事件快照/事件成片/快照归档/字幕的统一父目录（可空）。 */
+    private static final String KEY_MONITOR_DATA_ROOT = "monitorDataRoot";
     private static final String KEY_SEGMENT_SEC = "recordSegmentSec";
     private static final String KEY_RTSP_PORT = "rtspPort";
     private static final String KEY_RETENTION_DAYS = "recordRetentionDays";
@@ -147,6 +149,27 @@ public class AppSettingsStore {
     }
 
     // ===================== 录像相关 =====================
+
+    /** 监控数据根目录（绝对路径）；未设置返回 null。 */
+    public String monitorDataRoot() {
+        Object v = snapshot().get(KEY_MONITOR_DATA_ROOT);
+        if (v == null) {
+            return null;
+        }
+        String s = String.valueOf(v).trim();
+        return s.isEmpty() ? null : s;
+    }
+
+    /** 保存监控数据根目录；null/空白表示清除。 */
+    public synchronized void saveMonitorDataRoot(String root) {
+        Map<String, Object> m = all();
+        if (root == null || root.trim().isEmpty()) {
+            m.remove(KEY_MONITOR_DATA_ROOT);
+        } else {
+            m.put(KEY_MONITOR_DATA_ROOT, root.trim());
+        }
+        persist(m);
+    }
 
     /** 已持久化的自定义录像目录（绝对路径）；未设置 / 为空时返回 null（沿用配置文件默认值）。 */
     public String recordingDir() {

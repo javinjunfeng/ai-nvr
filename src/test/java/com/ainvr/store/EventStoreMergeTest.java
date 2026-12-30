@@ -68,6 +68,19 @@ class EventStoreMergeTest {
     }
 
     @Test
+    void snapshotUsesConfiguredMonitorDataRoot() throws Exception {
+        Path mediaRoot = dir.resolve("media-root");
+        EventStore store = new EventStore(dir.resolve("legacy"), () -> mediaRoot.toString());
+        EventStore.AlarmEvent event = store.add("d1", "客厅", "motion", "info",
+                "检测到画面变化", 0.2, FRAME, java.util.List.of());
+        Path snapshot = store.snapshotPath(event.snapshot());
+        assertTrue(snapshot.startsWith(mediaRoot.resolve("事件快照")), "新快照应写入监控数据根目录");
+        assertTrue(java.nio.file.Files.isRegularFile(snapshot));
+        assertTrue(new EventStore(dir.resolve("legacy"), () -> mediaRoot.toString())
+                .snapshot(event.id()).length > 0, "重启后仍能从新根目录读取快照");
+    }
+
+    @Test
     void mergeFiresMergeListenerWithLatestSnapshot() {
         EventStore store = new EventStore(dir);
         AtomicLong fired = new AtomicLong();

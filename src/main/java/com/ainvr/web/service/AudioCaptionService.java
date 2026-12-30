@@ -1,9 +1,11 @@
 package com.ainvr.web.service;
 
+import com.ainvr.store.AppSettingsStore;
 import com.ainvr.store.DataDir;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -36,9 +38,41 @@ public class AudioCaptionService {
     private static final int MAX_QUERY = 5000;
 
     private final ObjectMapper mapper = new ObjectMapper();
-    private final Path root = DataDir.get().resolve("audio").resolve("captions");
+    /** 旧的默认字幕目录（数据目录/audio/captions），兼容历史字幕。 */
+    private final Path legacyRoot = DataDir.get().resolve("audio").resolve("captions");
+    private final AppSettingsStore settings;
     private final Map<String, Set<SseEmitter>> emitters = new ConcurrentHashMap<>();
     private final Map<String, Set<Consumer<CaptionCue>>> listeners = new ConcurrentHashMap<>();
+
+    public AudioCaptionService() {
+        this(null);
+    }
+
+    @Autowired
+    public AudioCaptionService(AppSettingsStore settings) {
+        this.settings = settings;
+    }
+
+    /** 新字幕写入目录：配置了监控数据根目录时为 <根目录>/字幕，否则沿用数据目录。 */
+    private Path writeRoot() {
+        try {
+            String configured = settings == null ? null : settings.monitorDataRoot();
+            if (configured != null && !configured.isBlank()) {
+                return Path.of(configured.trim()).toAbsolutePath().normalize().resolve("字幕");
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return legacyRoot;
+    }
+
+    /** 读取顺序：新根目录优先，再读旧默认目录，兼容切换根目录前的历史字幕。 */
+    private List<Path> readRoots() {
+        Path current = writeRoot();
+        if (current.equals(legacyRoot)) {
+            return List.of(current);
+        }
+        return List.of(current, legacyRoot);
+    }
 
     /** 字幕 cue，时间戳使用 epoch 毫秒；eventType 非空表示音频事件提醒（如 baby_cry/cat_meow）。 */
     public record CaptionCue(String did, long seq, long startAt, long endAt,
@@ -163,13 +197,15 @@ public class AudioCaptionService {
         int max = Math.max(1, Math.min(MAX_QUERY, limit));
         List<CaptionCue> out = new ArrayList<>();
         try {
-            if (!Files.isDirectory(root)) {
-                return out;
-            }
-            try (var files = Files.list(root)) {
-                files.filter(path -> path.getFileName().toString().endsWith(".jsonl"))
-                        .sorted()
-                        .forEach(path -> readFile(path, did.trim(), queryFrom, queryTo, max, out));
+            for (Path root : readRoots()) {
+                if (!Files.isDirectory(root)) {
+                    continue;
+                }
+                try (var files = Files.list(root)) {
+                    files.filter(path -> path.getFileName().toString().endsWith(".jsonl"))
+                            .sorted()
+                            .forEach(path -> readFile(path, did.trim(), queryFrom, queryTo, max, out));
+                }
             }
         } catch (IOException ignore) {
             return out;
@@ -208,6 +244,7 @@ public class AudioCaptionService {
 
     private void persist(CaptionCue cue) {
         try {
+            Path root = writeRoot();
             Files.createDirectories(root);
             Path file = root.resolve(DAY.format(Instant.ofEpochMilli(cue.startAt())) + ".jsonl");
             String line = mapper.writeValueAsString(cue.asMap()) + "\n";

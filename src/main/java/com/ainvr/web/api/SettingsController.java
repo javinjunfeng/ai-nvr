@@ -108,6 +108,7 @@ public class SettingsController {
         m.put("share", shareEventService.shareSettingsInfo());
         m.put("quality", qualityInfo());
         m.put("ai", aiDetectService.status());
+        m.put("monitorDataRoot", settingsStore.monitorDataRoot());
         m.put("snapshotArchive", settingsStore.snapshotArchive());
         m.put("mqtt", mqttInfo());
         return m;
@@ -366,6 +367,47 @@ public class SettingsController {
     @PutMapping("/settings")
     public Map<String, Object> update(@RequestBody(required = false) SettingsRequest req) {
         recordingService.updateRecordingDir(req == null ? null : req.recordingDir());
+        return getSettings();
+    }
+
+    /**
+     * 设置监控数据根目录：录像 / 事件快照 / 事件成片 / 快照归档 / 字幕统一放在该根目录下。
+     * 目录为空表示清除统一根目录（保留现有各分项目录设置）。
+     */
+    @PutMapping("/settings/monitor-root")
+    public Map<String, Object> updateMonitorRoot(@RequestBody(required = false) MonitorRootRequest req) {
+        String raw = req == null ? null : req.root();
+        if (raw == null || raw.isBlank()) {
+            settingsStore.saveMonitorDataRoot(null);
+            return getSettings();
+        }
+        Path base;
+        try {
+            base = Path.of(raw.trim());
+            if (!base.isAbsolute()) {
+                throw new IllegalArgumentException("目录必须是绝对路径");
+            }
+            base = base.normalize();
+            Files.createDirectories(base);
+            if (!Files.isDirectory(base) || !Files.isWritable(base)) {
+                throw new IllegalArgumentException("目录不可写");
+            }
+        } catch (Exception error) {
+            throw ApiException.badRequest("监控数据根目录不可用：" + error.getMessage());
+        }
+        settingsStore.saveMonitorDataRoot(base.toString());
+        try {
+            recordingService.updateRecordingDir(base.resolve("监控备份").toString());
+        } catch (Exception error) {
+            settingsStore.saveMonitorDataRoot(null);
+            throw ApiException.badRequest("录像子目录不可用：" + error.getMessage());
+        }
+        boolean archiveEnabled = Boolean.TRUE.equals(settingsStore.snapshotArchive().get("enabled"));
+        settingsStore.saveSnapshotArchive(archiveEnabled, base.resolve("快照归档").toString());
+        com.ainvr.store.ClipSettings clip = settingsStore.clipSettings();
+        settingsStore.saveClipSettings(new com.ainvr.store.ClipSettings(
+                clip.enabled(), clip.auto(), clip.preSec(), clip.postSec(), clip.maxTotalMB(),
+                base.resolve("侦测与事件").toString()));
         return getSettings();
     }
 
@@ -735,6 +777,9 @@ public class SettingsController {
     }
 
     public record SettingsRequest(String recordingDir) {
+    }
+
+    public record MonitorRootRequest(String root) {
     }
 
     public record SegmentRequest(long segmentSec) {

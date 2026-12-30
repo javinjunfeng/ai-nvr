@@ -333,6 +333,21 @@
                     <button class="settings-nav-item" data-sgroup="appearance" type="button">外观</button>
                 </nav>
                 <div class="settings-grid settings-body">
+                <div class="set-card set-card-wide" data-sgroup="storage">
+                    <h3>监控数据根目录</h3>
+                    <p class="muted small">统一存放监控相关数据：<code>根目录/监控备份</code>（录像）、<code>根目录/快照归档</code>、<code>根目录/侦测与事件</code>（事件成片）、<code>根目录/事件快照</code>、<code>根目录/字幕</code>。修改后仅影响新数据，历史文件不会自动迁移；建议选择当前录像所在父目录（如 <code>/vol2/1000/监控存储</code>）。</p>
+                    <label>当前根目录</label>
+                    <div class="set-path" id="setMonitorRoot">未设置</div>
+                    <label>新根目录（仅可选择有写权限的目录）</label>
+                    <div class="set-pick">
+                        <input type="text" id="setMonitorRootInput" readonly placeholder="点击右侧“浏览”选择服务器上的目录">
+                        <button class="btn" id="btnBrowseMonitorRoot" type="button">浏览…</button>
+                    </div>
+                    <div class="set-actions">
+                        <button class="btn primary" id="btnSaveMonitorRoot" type="button" disabled>保存并应用</button>
+                    </div>
+                    <div id="setMonitorRootMsg" class="muted small"></div>
+                </div>
                 <div class="set-card" data-sgroup="storage">
                     <h3>录像存储路径</h3>
                     <p class="muted small">录像分段（MP4）的保存目录。修改后立即生效：之后的录像写入新目录；正在录制的摄像头会在当前分段正常封段后，于新目录继续录制。已有录像文件不会自动移动，如需合并请手动迁移。<br>目录布局：<code>录像存储路径/摄像头名称/yyyy-MM-dd/</code>（按摄像头与日期分目录；旧版根目录平铺的录像仍可正常回放与管理）。</p>
@@ -1427,6 +1442,6 @@
 <script src="presence.js?v=126"></script>
 <script src="annotations.js?v=128"></script>
 <script src="identity-test.js?v=128"></script>
-<script src="app.js?v=134"></script>
+<script src="app.js?v=135"></script>
 </body>
 </html>

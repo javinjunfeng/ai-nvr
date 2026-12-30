@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * 告警事件存储：append-only JSONL + 内存索引 + 独立 JPEG 快照文件。
@@ -133,7 +134,10 @@ public class EventStore {
 
     private final Path root;
     private final Path logFile;
+    /** 旧的默认快照目录（数据目录/events/snapshots），兼容历史事件。 */
     private final Path snapshotsDir;
+    /** 监控数据根目录提供者；配置后快照写入 <根目录>/事件快照。 */
+    private final Supplier<String> monitorDataRoot;
     private final ObjectMapper mapper = new ObjectMapper();
     private final LinkedHashMap<Long, AlarmEvent> events = new LinkedHashMap<>();
     /** 快照质量判定缓存：key = 绝对路径 + ":" + 文件体积，快照写入后不再变化。 */
@@ -168,10 +172,27 @@ public class EventStore {
     }
 
     public EventStore(Path dataDir) {
+        this(dataDir, null);
+    }
+
+    public EventStore(Path dataDir, Supplier<String> monitorDataRoot) {
         this.root = dataDir.resolve(EVENTS_DIR);
         this.logFile = root.resolve(LOG_FILE);
         this.snapshotsDir = root.resolve(SNAPSHOT_DIR);
+        this.monitorDataRoot = monitorDataRoot;
         load();
+    }
+
+    /** 当前新快照写入目录：配置了监控数据根目录时为 <根目录>/事件快照，否则沿用数据目录。 */
+    private Path activeSnapshotsDir() {
+        try {
+            String configured = monitorDataRoot == null ? null : monitorDataRoot.get();
+            if (configured != null && !configured.isBlank()) {
+                return Path.of(configured.trim()).toAbsolutePath().normalize().resolve("事件快照");
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return snapshotsDir;
     }
 
     // ===================== 写 =====================
@@ -909,8 +930,20 @@ public class EventStore {
         if (rel == null || rel.isBlank()) {
             return null;
         }
-        Path p = snapshotsDir.resolve(rel).normalize();
-        return p.startsWith(snapshotsDir) ? p : null;
+        Path active = activeSnapshotsDir();
+        Path p = active.resolve(rel).normalize();
+        if (!p.startsWith(active)) {
+            return null;
+        }
+        if (Files.isRegularFile(p) || active.equals(snapshotsDir)) {
+            return p;
+        }
+        // 切换监控数据根目录后，历史事件快照仍从旧的默认目录读取。
+        Path legacy = snapshotsDir.resolve(rel).normalize();
+        if (legacy.startsWith(snapshotsDir) && Files.isRegularFile(legacy)) {
+            return legacy;
+        }
+        return p;
     }
 
     /**
@@ -928,6 +961,12 @@ public class EventStore {
                 return;
             }
             Files.deleteIfExists(p);
+            if (!snapshotsDir.equals(activeSnapshotsDir())) {
+                Path legacy = snapshotsDir.resolve(rel).normalize();
+                if (legacy.startsWith(snapshotsDir)) {
+                    Files.deleteIfExists(legacy);
+                }
+            }
         } catch (Exception e) {
             // 批量清空时单条异常路径不能中断整批操作（路径篡改 / 权限 / 文件占用）
             log.debug("事件快照删除失败 rel={}：{}", rel, e.toString());

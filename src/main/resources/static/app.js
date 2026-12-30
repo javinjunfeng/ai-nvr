@@ -2429,6 +2429,7 @@
             state.settings = s;
             state.settingsLoadedAt = Date.now();
             $('setCurDir').textContent = s.recordingDir;
+            if ($('setMonitorRoot')) $('setMonitorRoot').textContent = s.monitorDataRoot || '未设置';
             $('setDefaultDir').textContent = s.defaultDir;
             $('setStats').innerHTML =
                 '<span>录像文件 <b>' + (s.recordingCount || 0) + '</b> 个</span>' +
@@ -3177,6 +3178,29 @@
         }
     }
 
+    async function saveMonitorRoot() {
+        var root = ($('setMonitorRootInput') ? $('setMonitorRootInput').value : '').trim();
+        if (!root) { toast('请先选择监控数据根目录', 'err'); return; }
+        if (!confirm('确认将监控数据根目录设为：\n' + root + '\n\n新录像/快照/成片/字幕会写入该目录下的子目录；已有文件不会自动迁移。')) return;
+        var btn = $('btnSaveMonitorRoot');
+        if (btn) btn.disabled = true;
+        try {
+            await api('api/settings/monitor-root', {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ root: root })
+            });
+            toast('监控数据根目录已保存并应用', 'ok');
+            if ($('setMonitorRootMsg')) $('setMonitorRootMsg').textContent = '当前根目录：' + root;
+            await loadSettings();
+        } catch (e) {
+            if (e.status === 401) { scheduleGateRelock(); return; }
+            if ($('setMonitorRootMsg')) $('setMonitorRootMsg').textContent = '保存失败：' + e.message;
+            toast('保存失败：' + e.message, 'err');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
     async function saveShare() {
         var eventSec = parseInt($('setShareEventInput').value, 10);
         var heartbeatSec = parseInt($('setShareHeartbeatInput').value, 10);
@@ -3468,10 +3492,11 @@
     var dirTarget = 'recording';
 
     function openDirModal(target) {
-        dirTarget = target === 'archive' || target === 'clip' ? target : 'recording';
+        dirTarget = target === 'archive' || target === 'clip' || target === 'monitor' ? target : 'recording';
         dirPicked = null;
         $('dirTitle').textContent = dirTarget === 'archive' ? '选择快照归档目录（服务器）'
-            : (dirTarget === 'clip' ? '选择事件成片存储目录（服务器）' : '选择录像存储目录（服务器）');
+            : (dirTarget === 'clip' ? '选择事件成片存储目录（服务器）'
+                : (dirTarget === 'monitor' ? '选择监控数据根目录（服务器）' : '选择录像存储目录（服务器）'));
         $('dirConfirm').disabled = true;
         $('dirSelected').textContent = '未选择';
         $('dirModal').hidden = false;
@@ -3480,7 +3505,9 @@
             ? (archiveCfg.dir || '')
             : (dirTarget === 'clip'
                 ? ($('setClipDir') ? $('setClipDir').value || '' : '')
-                : ((state.settings && state.settings.recordingDir) || ''));
+                : (dirTarget === 'monitor'
+                    ? ((state.settings && state.settings.monitorDataRoot) || '')
+                    : ((state.settings && state.settings.recordingDir) || '')));
         // 飞牛宿主内提供系统文件选择器入口；独立浏览器保持隐藏（CSS sdk-only）
         whenTrimHost(function (t) {
             $('dirSysPick').hidden = !t;
@@ -3495,6 +3522,7 @@
     function dirPickTitle() {
         if (dirTarget === 'archive') return '选择快照归档目录';
         if (dirTarget === 'clip') return '选择事件成片存储目录';
+        if (dirTarget === 'monitor') return '选择监控数据根目录';
         return '选择录像存储目录';
     }
 
@@ -3505,6 +3533,9 @@
         } else if (dirTarget === 'clip') {
             $('setClipDir').value = p;
             if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '已选择目录（记住点击「保存成片设置」生效）：' + p;
+        } else if (dirTarget === 'monitor') {
+            $('setMonitorRootInput').value = p;
+            $('btnSaveMonitorRoot').disabled = false;
         } else {
             $('setDirInput').value = p;
             $('btnSaveDir').disabled = false;
@@ -3514,7 +3545,7 @@
     /** 「浏览…」入口：飞牛宿主直接调系统文件选择器（沙盒内后端列不出 fnOS 目录），
      *  选完自动向宿主申请存储授权；取消 / 失败 / 独立浏览器回落服务器目录弹窗。 */
     async function browseDirFlow(target) {
-        dirTarget = target === 'archive' || target === 'clip' ? target : 'recording';
+        dirTarget = target === 'archive' || target === 'clip' || target === 'monitor' ? target : 'recording';
         var t = trimState.app;
         if (!t) { openDirModal(dirTarget); return; }
         // 宿主握手期间用户已等待：给出即时反馈再弹系统选择器
@@ -3712,6 +3743,9 @@
         } else if (dirTarget === 'clip') {
             $('setClipDir').value = dirPicked;
             if ($('setClipDirMsg')) $('setClipDirMsg').textContent = '已选择目录（记住点击「保存成片设置」生效）：' + dirPicked;
+        } else if (dirTarget === 'monitor') {
+            $('setMonitorRootInput').value = dirPicked;
+            $('btnSaveMonitorRoot').disabled = false;
         } else {
             $('setDirInput').value = dirPicked;
             $('btnSaveDir').disabled = false;
@@ -6492,8 +6526,9 @@
      * 该时刻没有录像时 seekTo 会给出明确提示，不做静默失败。
      */
     function openEvReplay(id) {
-        // 事件页行优先；首页卡片快照对应的缓存事件可能不在 evRows 里，找不到时提示
-        var e = state.evRows.find(function (x) { return x.id === id; });
+        // 事件页行优先；首页「最近画面变动」在 camRecentIndex 缓存中，不能只查 evRows
+        var e = state.evRows.find(function (x) { return x.id === id; })
+            || state.camRecentIndex[id];
         if (!e || !e.createdAt) { toast('该事件没有可定位的时间信息', 'err'); return; }
         closeEvSnapshot();
         state.pbPending = { did: e.did, tMs: Number(e.createdAt) };
@@ -8451,6 +8486,8 @@
 
         // 设置：存储路径 / 分段 / 端口
         $('btnBrowseDir').addEventListener('click', function () { browseDirFlow('recording'); });
+        if ($('btnBrowseMonitorRoot')) $('btnBrowseMonitorRoot').addEventListener('click', function () { browseDirFlow('monitor'); });
+        if ($('btnSaveMonitorRoot')) $('btnSaveMonitorRoot').addEventListener('click', saveMonitorRoot);
         $('btnSaveDir').addEventListener('click', function () { saveSettings(false); });
         $('btnResetDir').addEventListener('click', function () {
             if (confirm('确认恢复为默认存储目录？\n当前正在录制的分段会在封段后写入默认目录。')) saveSettings(true);

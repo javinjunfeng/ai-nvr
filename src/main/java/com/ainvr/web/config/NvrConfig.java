@@ -40,8 +40,8 @@ public class NvrConfig {
 
     /** 告警事件库：启动时重放 events.jsonl 恢复内存索引，不引入数据库依赖。 */
     @Bean
-    public EventStore eventStore() {
-        return new EventStore();
+    public EventStore eventStore(AppSettingsStore settings) {
+        return new EventStore(com.ainvr.store.DataDir.get(), settings::monitorDataRoot);
     }
 
     /** 事件独立成片库：启动时重放 events/clips.jsonl；支持设置页指定独立存储目录。 */

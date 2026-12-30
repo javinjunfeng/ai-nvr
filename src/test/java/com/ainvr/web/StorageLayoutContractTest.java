@@ -33,4 +33,12 @@ class StorageLayoutContractTest {
         assertTrue(js.contains("data-bact=\"copy-direct-link\""), "共享看板卡片缺少直连链接复制按钮");
         assertTrue(js.contains("invalid token"), "共享链接说明应提示 fnOS 网关需要登录态");
     }
+
+    @Test
+    void monitorDataRootSettingAndUnifiedLayoutArePresent() throws Exception {
+        String html = Files.readString(STATIC.resolve("index.html"));
+        assertTrue(html.contains("id=\"setMonitorRootInput\""), "缺少监控数据根目录设置");
+        assertTrue(html.contains("根目录/字幕"), "缺少字幕目录说明");
+        assertTrue(html.contains("id=\"btnPbCaptions\""), "回放页缺少字幕下载入口");
+    }
 }
