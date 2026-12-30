@@ -33,7 +33,7 @@ class LocalWhisperSpeechToTextServiceTest {
     void invokesConfiguredWhisperCliAndReturnsTranscript() throws Exception {
         System.setProperty("ainvr.data.dir", temp.toString());
         DataDir.resetForTest();
-        Path model = temp.resolve("models/ggml-small.bin");
+        Path model = temp.resolve("models/ggml-base.bin");
         Files.createDirectories(model.getParent());
         Files.write(model, new byte[]{1, 2, 3});
         Path cli = temp.resolve("whisper-fake.sh");
@@ -74,7 +74,7 @@ class LocalWhisperSpeechToTextServiceTest {
     void reportsExecutorMissingWhenWhisperCliNotFound() {
         System.setProperty("ainvr.data.dir", temp.toString());
         DataDir.resetForTest();
-        Path model = temp.resolve("models/ggml-small.bin");
+        Path model = temp.resolve("models/ggml-base.bin");
         try {
             Files.createDirectories(model.getParent());
             Files.write(model, new byte[]{1, 2, 3});

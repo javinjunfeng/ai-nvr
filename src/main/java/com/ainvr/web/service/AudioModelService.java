@@ -29,10 +29,10 @@ public class AudioModelService {
     public static final String DEFAULT_CLASSIFIER_URL =
             "https://huggingface.co/onnx-community/ast-finetuned-audioset-10-10-0.4593-ONNX/resolve/main/onnx/model.onnx";
     public static final String DEFAULT_ASR_URL =
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin";
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
 
     private static final String CLASSIFIER_FILE = "audio_events.onnx";
-    private static final String ASR_FILE = "ggml-small.bin";
+    private static final String ASR_FILE = "ggml-base.bin";
     private static final long MIN_BYTES = 64 * 1024L;
 
     private final AppSettingsStore settings;
@@ -90,7 +90,7 @@ public class AudioModelService {
         if (ASR.equals(normalized)) {
             out.put("language", settings.audioSettings().language());
             out.put("cpuThreads", settings.audioSettings().cpuThreads());
-            out.put("recommendedModel", "ggml-small.bin");
+            out.put("recommendedModel", "ggml-base.bin");
         } else {
             out.put("recommendedWindowSec", 5.0);
             out.put("recommendedHopSec", 0.75);
@@ -105,7 +105,7 @@ public class AudioModelService {
         out.put("classifier", Map.of("file", CLASSIFIER_FILE, "windowSec", 5.0,
                 "hopSec", 0.75, "threshold", 0.75, "confirmWindows", 3,
                 "confirmRequired", 2, "cooldownSec", 45));
-        out.put("asr", Map.of("file", ASR_FILE, "model", "whisper.cpp small",
+        out.put("asr", Map.of("file", ASR_FILE, "model", "whisper.cpp base",
                 "language", "auto", "cpuThreads", 2, "vadSilenceMs", 500,
                 "segmentMinSec", 5, "segmentMaxSec", 15));
         return out;

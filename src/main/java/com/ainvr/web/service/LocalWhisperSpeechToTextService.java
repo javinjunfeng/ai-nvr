@@ -35,7 +35,7 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
     private static final Logger log = LoggerFactory.getLogger(LocalWhisperSpeechToTextService.class);
 
     private static final String DEFAULT_EXECUTABLE = "whisper-cli";
-    private static final String DEFAULT_MODEL_FILE = "ggml-small.bin";
+    private static final String DEFAULT_MODEL_FILE = "ggml-base.bin";
     private static final String WINDOWS_EXE = ".exe";
 
     private final AppSettingsStore settings;
