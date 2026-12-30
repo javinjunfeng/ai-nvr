@@ -150,6 +150,7 @@ public class AudioAnalysisService {
     @PreDestroy
     public void shutdown() {
         for (String did : new ArrayList<>(sinks.keySet())) stop(did);
+        for (State state : states.values()) state.closeDecoder();
         syncScheduler.shutdownNow();
         classifyWorker.shutdownNow();
         speechWorker.shutdownNow();
@@ -220,7 +221,10 @@ public class AudioAnalysisService {
         StreamSink sink = sinks.remove(did);
         if (sink != null) hub.unsubscribe(did, sink);
         State state = states.get(did);
-        if (state != null) state.reset();
+        if (state != null) {
+            state.reset();
+            state.closeDecoder();
+        }
     }
 
     private void process(String did, State state, MissPacket packet) {
@@ -228,7 +232,7 @@ public class AudioAnalysisService {
         audioPackets.incrementAndGet();
         lastAudioCodec = packet.codecId();
         lastAudioAt = System.currentTimeMillis();
-        short[] samples = AudioDecoder.decode(packet);
+        short[] samples = AudioDecoder.decode(packet, state.opusDecoder());
         if (samples.length == 0) {
             emptyDecode.incrementAndGet();
             lastAudioError = "音频解码为空 codec=" + packet.codecId();
@@ -407,6 +411,22 @@ public class AudioAnalysisService {
         long speechStartAt = -1;
         long lastVoiceAt = -1;
         long captionSeq;
+        private OpusAudioDecoder opusDecoder;
+
+        synchronized OpusAudioDecoder opusDecoder() {
+            if (opusDecoder == null) {
+                opusDecoder = new OpusAudioDecoder();
+            }
+            return opusDecoder;
+        }
+
+        synchronized void closeDecoder() {
+            if (opusDecoder != null) {
+                opusDecoder.close();
+                opusDecoder = null;
+            }
+        }
+
         synchronized void reset() {
             buffer.clear(); speechBuffer.clear(); votes.clear(); publishedEventIds.clear(); lastTimestamp = -1;
             speechStartAt = -1; lastVoiceAt = -1;

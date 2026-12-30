@@ -10,13 +10,20 @@ public final class AudioDecoder {
     private AudioDecoder() {}
 
     public static short[] decode(MissPacket packet) {
+        return decode(packet, null);
+    }
+
+    /** 带 Opus 解码器的版本：摄像头音频为 Opus 时交给有状态解码器处理。 */
+    public static short[] decode(MissPacket packet, OpusAudioDecoder opusDecoder) {
         if (packet == null || packet.payload() == null || packet.payload().length == 0) return new short[0];
         byte[] data = packet.payload();
         int codec = packet.codecId();
         if (codec == MissCommands.CODEC_PCM) return resamplePcm16(data, packet.sampleRate());
         if (codec == MissCommands.CODEC_PCMU) return resampleG711(data, false, packet.sampleRate());
         if (codec == MissCommands.CODEC_PCMA) return resampleG711(data, true, packet.sampleRate());
-        // Opus 解码由可选 FFmpeg 适配器提供。没有适配器时安全跳过，不阻塞视频链路。
+        if (codec == MissCommands.CODEC_OPUS) {
+            return opusDecoder == null ? new short[0] : opusDecoder.decode(data);
+        }
         return new short[0];
     }
 
