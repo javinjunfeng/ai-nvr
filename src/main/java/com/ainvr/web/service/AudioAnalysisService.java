@@ -25,6 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 独立音频分析服务。默认关闭，启用后复用 StreamHub 订阅，不影响视频消费者。 */
@@ -63,6 +65,12 @@ public class AudioAnalysisService {
     });
     private final ExecutorService speechWorker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "audio-speech");
+        t.setDaemon(true);
+        return t;
+    });
+    /** 设备目录异步刷新（启动 3s 后才拉取），定期重试订阅，避免重启后一直无订阅。 */
+    private final ScheduledExecutorService syncScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "audio-subscription-sync");
         t.setDaemon(true);
         return t;
     });
@@ -112,11 +120,23 @@ public class AudioAnalysisService {
         if (settings.audioSettings().enabled()) {
             syncSubscriptions();
         }
+        syncScheduler.scheduleWithFixedDelay(this::safeSyncSubscriptions, 5, 5, TimeUnit.SECONDS);
+    }
+
+    private void safeSyncSubscriptions() {
+        try {
+            if (settings.audioSettings().enabled()) {
+                syncSubscriptions();
+            }
+        } catch (Throwable error) {
+            log.debug("音频分析订阅同步失败：{}", error.toString());
+        }
     }
 
     @PreDestroy
     public void shutdown() {
         for (String did : new ArrayList<>(sinks.keySet())) stop(did);
+        syncScheduler.shutdownNow();
         classifyWorker.shutdownNow();
         speechWorker.shutdownNow();
     }
