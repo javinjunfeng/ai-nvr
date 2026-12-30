@@ -6,8 +6,10 @@ import com.ainvr.web.service.EventClipService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -68,29 +70,99 @@ public class ClipController {
     }
 
     @GetMapping("/events/{id}/clip")
-    public ResponseEntity<StreamingResponseBody> download(@PathVariable long id) {
+    public ResponseEntity<StreamingResponseBody> download(@PathVariable long id,
+                                                          @RequestHeader(value = HttpHeaders.RANGE,
+                                                                  required = false) String range) {
         File file = clipService.readyFile(id);
         if (file == null) {
             throw ApiException.notFound("事件片段尚未生成或已过期，请先生成");
         }
         long length = file.length();
         String filename = "ainvr-event-" + id + "-clip.mp4";
+        ByteRange byteRange = parseRange(range, length);
+        if (byteRange == null && range != null && !range.isBlank()) {
+            return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    .header(HttpHeaders.CONTENT_RANGE, "bytes */" + length)
+                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                    .build();
+        }
+        long start = byteRange == null ? 0 : byteRange.start();
+        long end = byteRange == null ? Math.max(0, length - 1) : byteRange.end();
+        long contentLength = length == 0 ? 0 : end - start + 1;
         StreamingResponseBody body = out -> {
             try (java.io.InputStream in = Files.newInputStream(file.toPath())) {
-                in.transferTo(out);
+                skipFully(in, start);
+                byte[] buffer = new byte[64 * 1024];
+                long remaining = contentLength;
+                while (remaining > 0) {
+                    int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                    if (read < 0) break;
+                    out.write(buffer, 0, read);
+                    remaining -= read;
+                }
                 out.flush();
             } catch (IOException e) {
                 log.debug("事件片段下载中断 id={}：{}", id, e.toString());
             }
         };
-        return ResponseEntity.ok()
+        ResponseEntity.BodyBuilder response = byteRange == null
+                ? ResponseEntity.ok()
+                : ResponseEntity.status(HttpStatus.PARTIAL_CONTENT);
+        response.header(HttpHeaders.ACCEPT_RANGES, "bytes")
                 .contentType(MediaType.parseMediaType("video/mp4"))
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         "inline; filename*=UTF-8''" + URLEncoder.encode(filename, StandardCharsets.UTF_8))
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .contentLength(length)
+                .contentLength(contentLength);
+        if (byteRange != null) {
+            response.header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + length);
+        }
+        return response
                 .body(body);
     }
+
+    private static void skipFully(java.io.InputStream in, long bytes) throws IOException {
+        long remaining = bytes;
+        while (remaining > 0) {
+            long skipped = in.skip(remaining);
+            if (skipped > 0) {
+                remaining -= skipped;
+                continue;
+            }
+            if (in.read() < 0) break;
+            remaining--;
+        }
+    }
+
+    private static ByteRange parseRange(String header, long length) {
+        if (header == null || header.isBlank()) return null;
+        if (length <= 0 || !header.startsWith("bytes=")) return null;
+        String value = header.substring("bytes=".length()).split(",", 2)[0].trim();
+        int dash = value.indexOf('-');
+        if (dash < 0) return null;
+        try {
+            String first = value.substring(0, dash).trim();
+            String last = value.substring(dash + 1).trim();
+            long start;
+            long end;
+            if (first.isEmpty()) {
+                long suffix = Long.parseLong(last);
+                if (suffix <= 0) return null;
+                start = Math.max(0, length - suffix);
+                end = length - 1;
+            } else {
+                start = Long.parseLong(first);
+                end = last.isEmpty() ? length - 1 : Long.parseLong(last);
+                if (start < 0 || start >= length || end < start) return null;
+                end = Math.min(end, length - 1);
+            }
+            return new ByteRange(start, end);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private record ByteRange(long start, long end) {}
 
     @DeleteMapping("/events/{id}/clip")
     public Map<String, Object> delete(@PathVariable long id) {
