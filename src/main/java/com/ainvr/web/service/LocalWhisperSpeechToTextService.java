@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * whisper.cpp 本地语音识别适配器。
@@ -38,6 +39,13 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
     private static final String WINDOWS_EXE = ".exe";
 
     private final AppSettingsStore settings;
+    private final AtomicLong invokeCount = new AtomicLong();
+    private final AtomicLong successCount = new AtomicLong();
+    private volatile long lastInvokeAt;
+    private volatile long lastSuccessAt;
+    private volatile long lastDurationMs;
+    private volatile String lastError = "";
+    private volatile String lastText = "";
 
     public LocalWhisperSpeechToTextService(AppSettingsStore settings) {
         this.settings = settings;
@@ -73,6 +81,13 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
         out.put("reason", reason);
         out.put("language", cfg.language());
         out.put("cpuThreads", cfg.cpuThreads());
+        out.put("invokeCount", invokeCount.get());
+        out.put("successCount", successCount.get());
+        out.put("lastInvokeAt", lastInvokeAt);
+        out.put("lastSuccessAt", lastSuccessAt);
+        out.put("lastDurationMs", lastDurationMs);
+        out.put("lastError", lastError);
+        out.put("lastText", lastText.length() > 200 ? lastText.substring(0, 200) : lastText);
         return out;
     }
 
@@ -88,6 +103,9 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
             return Optional.empty();
         }
         Path tempDir = null;
+        long started = System.currentTimeMillis();
+        invokeCount.incrementAndGet();
+        lastInvokeAt = started;
         try {
             tempDir = Files.createTempDirectory("ainvr-whisper-");
             Path wav = tempDir.resolve("audio.wav");
@@ -116,29 +134,40 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
             Process process = builder.start();
             long timeoutSeconds = Long.getLong("ainvr.whisper.timeoutSec", 180L);
             boolean finished = process.waitFor(Math.max(5L, timeoutSeconds), TimeUnit.SECONDS);
+            lastDurationMs = System.currentTimeMillis() - started;
             if (!finished) {
                 process.destroyForcibly();
+                lastError = "whisper.cpp 识别超时（" + timeoutSeconds + "s）";
                 log.warn("whisper.cpp 识别超时（{}s），已终止", timeoutSeconds);
                 return Optional.empty();
             }
             if (process.exitValue() != 0) {
+                lastError = "whisper.cpp exit=" + process.exitValue() + "：" + tail(logFile);
                 log.warn("whisper.cpp 识别失败 exit={}：{}", process.exitValue(), tail(logFile));
                 return Optional.empty();
             }
             Path textFile = tempDir.resolve("result.txt");
             if (!Files.isRegularFile(textFile)) {
+                lastError = "whisper.cpp 未生成结果文件：" + tail(logFile);
                 log.warn("whisper.cpp 未生成结果文件：{}", tail(logFile));
                 return Optional.empty();
             }
             String text = Files.readString(textFile, StandardCharsets.UTF_8).trim();
             if (text.isEmpty()) {
+                lastError = "whisper.cpp 返回空文本";
                 return Optional.empty();
             }
+            lastError = "";
+            lastText = text;
+            successCount.incrementAndGet();
+            lastSuccessAt = System.currentTimeMillis();
             return Optional.of(new Transcription(text, lang, 0.0));
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return Optional.empty();
         } catch (Exception error) {
+            lastDurationMs = System.currentTimeMillis() - started;
+            lastError = "whisper.cpp 调用异常：" + error;
             log.warn("whisper.cpp 调用异常：{}", error.toString());
             return Optional.empty();
         } finally {

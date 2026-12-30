@@ -28,6 +28,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** 独立音频分析服务。默认关闭，启用后复用 StreamHub 订阅，不影响视频消费者。 */
 @Service
@@ -58,6 +59,19 @@ public class AudioAnalysisService {
     private final Map<String, StreamSink> sinks = new ConcurrentHashMap<>();
     private final Map<String, State> states = new ConcurrentHashMap<>();
     private final Map<String, AtomicBoolean> classifyBusy = new ConcurrentHashMap<>();
+    private final AtomicLong audioPackets = new AtomicLong();
+    private final AtomicLong emptyDecode = new AtomicLong();
+    private final AtomicLong decodedSamples = new AtomicLong();
+    private final AtomicLong voicedPackets = new AtomicLong();
+    private final AtomicLong windowsAnalyzed = new AtomicLong();
+    private final AtomicLong speechSubmitted = new AtomicLong();
+    private final AtomicLong speechNoResult = new AtomicLong();
+    private final AtomicLong captionsPublished = new AtomicLong();
+    private volatile int lastAudioCodec = -1;
+    private volatile long lastAudioAt;
+    private volatile long lastVoicedAt;
+    private volatile double maxRms;
+    private volatile String lastAudioError = "";
     private final ExecutorService classifyWorker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "audio-classify");
         t.setDaemon(true);
@@ -162,6 +176,21 @@ public class AudioAnalysisService {
         out.put("subscriptions", sinks.size());
         out.put("classifier", classifier.getClass().getSimpleName());
         out.put("classifierStatus", classifier.status());
+        Map<String, Object> diag = new LinkedHashMap<>();
+        diag.put("audioPackets", audioPackets.get());
+        diag.put("emptyDecode", emptyDecode.get());
+        diag.put("decodedSamples", decodedSamples.get());
+        diag.put("voicedPackets", voicedPackets.get());
+        diag.put("windowsAnalyzed", windowsAnalyzed.get());
+        diag.put("speechSubmitted", speechSubmitted.get());
+        diag.put("speechNoResult", speechNoResult.get());
+        diag.put("captionsPublished", captionsPublished.get());
+        diag.put("lastAudioCodec", lastAudioCodec);
+        diag.put("lastAudioAt", lastAudioAt);
+        diag.put("lastVoicedAt", lastVoicedAt);
+        diag.put("maxRms", Math.round(maxRms * 10000) / 10000.0);
+        diag.put("lastError", lastAudioError);
+        out.put("diagnostics", diag);
         return out;
     }
 
@@ -196,8 +225,16 @@ public class AudioAnalysisService {
 
     private void process(String did, State state, MissPacket packet) {
         if (packet == null || packet.isVideo()) return;
+        audioPackets.incrementAndGet();
+        lastAudioCodec = packet.codecId();
+        lastAudioAt = System.currentTimeMillis();
         short[] samples = AudioDecoder.decode(packet);
-        if (samples.length == 0) return;
+        if (samples.length == 0) {
+            emptyDecode.incrementAndGet();
+            lastAudioError = "音频解码为空 codec=" + packet.codecId();
+            return;
+        }
+        decodedSamples.addAndGet(samples.length);
         synchronized (state) {
             if (state.lastTimestamp >= 0 && packet.timestampMs() + 100 < state.lastTimestamp) state.reset();
             state.lastTimestamp = packet.timestampMs();
@@ -222,15 +259,29 @@ public class AudioAnalysisService {
     private void processSpeech(String did, State state, short[] samples, long timestampMs) {
         AudioSettings cfg = settings.audioSettings();
         if (!cfg.asrEnabled() || speech == null || captions == null) return;
-        boolean voice = VoiceActivityDetector.hasVoice(samples, 0.015);
+        double rms = rms(samples);
+        if (rms > maxRms) maxRms = rms;
+        boolean voice = rms >= 0.015;
         if (voice) {
+            voicedPackets.incrementAndGet();
+            lastVoicedAt = System.currentTimeMillis();
+            if (state.speechStartAt < 0) {
+                state.speechStartAt = Math.max(0, timestampMs - samples.length * 1000L / 16_000L);
+            }
             for (short sample : samples) state.speechBuffer.addLast(sample);
             while (state.speechBuffer.size() > 240_000) state.speechBuffer.removeFirst();
             state.lastVoiceAt = timestampMs;
-            state.speechStartAt = state.speechStartAt < 0
-                    ? Math.max(0, timestampMs - samples.length * 1000L / 16_000L) : state.speechStartAt;
-        } else if (state.speechStartAt >= 0 && timestampMs - state.lastVoiceAt >= 500
-                && state.speechBuffer.size() >= 80_000) {
+        } else if (state.speechStartAt >= 0) {
+            // 语音结束后的 500ms 静音也保留，便于 whisper 正确断句；至少累计 1.5 秒才转写。
+            for (short sample : samples) state.speechBuffer.addLast(sample);
+            while (state.speechBuffer.size() > 240_000) state.speechBuffer.removeFirst();
+            if (timestampMs - state.lastVoiceAt < 500) return;
+            if (state.speechBuffer.size() < 24_000) {
+                state.speechBuffer.clear();
+                state.speechStartAt = -1;
+                state.lastVoiceAt = -1;
+                return;
+            }
             short[] pcm = new short[state.speechBuffer.size()];
             int i = 0;
             for (short sample : state.speechBuffer) pcm[i++] = sample;
@@ -240,22 +291,46 @@ public class AudioAnalysisService {
             state.speechStartAt = -1;
             state.lastVoiceAt = -1;
             String language = cfg.language();
+            speechSubmitted.incrementAndGet();
             try {
-                speechWorker.execute(() -> speech.transcribe(pcm, language).ifPresent(result -> {
-                    long seq;
-                    synchronized (state) {
-                        seq = ++state.captionSeq;
+                speechWorker.execute(() -> {
+                    try {
+                        var result = speech.transcribe(pcm, language);
+                        if (result.isEmpty()) {
+                            speechNoResult.incrementAndGet();
+                            return;
+                        }
+                        var tr = result.get();
+                        long seq;
+                        synchronized (state) {
+                            seq = ++state.captionSeq;
+                        }
+                        captions.publish(new AudioCaptionService.CaptionCue(did, seq, startAt, endAt,
+                                tr.text(), tr.language(), tr.confidence(), true));
+                        captionsPublished.incrementAndGet();
+                    } catch (Throwable error) {
+                        speechNoResult.incrementAndGet();
+                        lastAudioError = "语音识别异常：" + error;
                     }
-                    captions.publish(new AudioCaptionService.CaptionCue(did, seq, startAt, endAt,
-                            result.text(), result.language(), result.confidence(), true));
-                }));
+                });
             } catch (RejectedExecutionException ignored) {
                 // 服务关闭中
             }
         }
     }
 
+    private static double rms(short[] pcm) {
+        if (pcm == null || pcm.length == 0) return 0.0;
+        double sum = 0.0;
+        for (short sample : pcm) {
+            double v = sample / 32768.0;
+            sum += v * v;
+        }
+        return Math.sqrt(sum / pcm.length);
+    }
+
     private void analyzeWindow(String did, State state, short[] window, long start, long end) {
+        windowsAnalyzed.incrementAndGet();
         AtomicBoolean busy = classifyBusy.computeIfAbsent(did, ignored -> new AtomicBoolean(false));
         if (!busy.compareAndSet(false, true)) {
             return; // 上一窗口仍在推理时丢弃本窗口，避免队列堆积拖慢音频包处理

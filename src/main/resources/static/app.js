@@ -4389,13 +4389,13 @@
         else if (eventLabel) showCaption('previewCaptionOverlay', eventLabel, false);
         var status = $('previewAudioStatus');
         if (status && eventLabel) status.textContent = eventLabel;
+        else if (status && detail.text) status.textContent = '语音字幕监听中';
     }
     window.addEventListener('ainvr-audio-caption', function (event) { publishCaption(event.detail); });
 
     function audioWsUrl(did) {
-        var base = location.pathname.replace(/[^/]*$/, '');
         var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-        var url = proto + location.host + base + 'ws/audio/' + encodeURIComponent(did);
+        var url = proto + location.host + appRootPath() + 'ws/audio/' + encodeURIComponent(did);
         var token = getToken();
         return token ? url + '?__ainvr_t=' + encodeURIComponent(token) : url;
     }
@@ -4415,13 +4415,28 @@
         stopAudioCaptionStream();
         if (!did || !$('previewModal') || $('previewModal').hidden) return;
         state.audioWsDid = String(did);
+        var statusEl = $('previewAudioStatus');
+        if (statusEl) statusEl.textContent = '语音字幕连接中…';
+        api('api/audio/config').then(function (cfg) {
+            if (state.audioWsDid !== String(did) || !statusEl) return;
+            if (!cfg.enabled) statusEl.textContent = '音频分析未启用';
+            else if (!cfg.asrEnabled) statusEl.textContent = '语音字幕未开启';
+            else if (cfg.asrStatus && !cfg.asrStatus.ready) {
+                statusEl.textContent = '语音识别不可用：' + audioReasonText(cfg.asrStatus.reason);
+            } else if (state.audioWs && state.audioWs.readyState === 1) {
+                statusEl.textContent = '语音字幕监听中';
+            }
+        }).catch(function () {});
         var connect = function () {
             if (state.audioWsDid !== String(did) || $('previewModal').hidden) return;
             var ws;
             try { ws = new WebSocket(audioWsUrl(did)); } catch (e) { return; }
             state.audioWs = ws;
             ws.onopen = function () {
-                if ($('previewAudioStatus')) $('previewAudioStatus').textContent = '音频分析连接中';
+                if (statusEl && (!statusEl.textContent || statusEl.textContent.indexOf('连接中') >= 0
+                        || statusEl.textContent.indexOf('未启用') >= 0)) {
+                    statusEl.textContent = '语音字幕监听中';
+                }
             };
             ws.onmessage = function (event) {
                 var payload;
