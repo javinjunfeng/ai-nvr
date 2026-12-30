@@ -60,6 +60,8 @@ public class SharePageController {
         Resource resource = new ClassPathResource("static/share.html");
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_HTML_VALUE + "; charset=UTF-8")
+                .header(HttpHeaders.CACHE_CONTROL, "no-store, no-cache, must-revalidate")
+                .header("Pragma", "no-cache")
                 .body(resource);
     }
 
@@ -156,6 +158,8 @@ public class SharePageController {
                 + "<p style=\"color:#94a3b8\">链接可能已过期或已被停用，请联系管理员。</p></div></body></html>";
         return ResponseEntity.status(410)
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_HTML_VALUE + "; charset=UTF-8")
+                .header(HttpHeaders.CACHE_CONTROL, "no-store, no-cache, must-revalidate")
+                .header("Pragma", "no-cache")
                 .body(html);
     }
 }

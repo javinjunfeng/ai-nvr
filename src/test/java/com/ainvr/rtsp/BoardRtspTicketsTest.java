@@ -72,6 +72,25 @@ class BoardRtspTicketsTest {
     }
 
     @Test
+    void sharedPageDisablesBrowserCaching() {
+        DeviceCatalog catalog = mock(DeviceCatalog.class);
+        var service = new ShareBoardService(store, catalog, ignored -> {});
+        var server = new RtspServer(9554, hub, connector, "global-key");
+        var page = new SharePageController(service, catalog, mock(ShareEventService.class), server, tickets);
+
+        var response = page.page(board.shareToken);
+
+        assertEquals("no-store, no-cache, must-revalidate", response.getHeaders().getFirst("Cache-Control"));
+        assertEquals("no-cache", response.getHeaders().getFirst("Pragma"));
+
+        var unavailable = page.page("invalid-token");
+        assertEquals(410, unavailable.getStatusCode().value());
+        assertEquals("no-store, no-cache, must-revalidate",
+                unavailable.getHeaders().getFirst("Cache-Control"));
+        assertEquals("no-cache", unavailable.getHeaders().getFirst("Pragma"));
+    }
+
+    @Test
     void renewalPreservesExistingTicketsUntilExpiry() {
         String old = tickets.issue(board.id, board.shareToken, "d1");
         assertEquals(old, tickets.issue(board.id, board.shareToken, "d1"));
