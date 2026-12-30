@@ -458,7 +458,7 @@ public class SettingsController {
             throw ApiException.badRequest("缺少请求体");
         }
         shareEventService.updateShare(req.eventDurationSec(), req.sseHeartbeatSec(),
-                req.pageReloadSec(), req.configPollSec());
+                req.pageReloadSec(), req.configPollSec(), req.publicBaseUrl());
         return getSettings();
     }
 
@@ -757,7 +757,8 @@ public class SettingsController {
     }
 
     public record ShareSettingsRequest(long eventDurationSec, long sseHeartbeatSec,
-                                       long pageReloadSec, long configPollSec) {
+                                       long pageReloadSec, long configPollSec,
+                                       String publicBaseUrl) {
     }
 
     public record QualityRequest(String did, String quality) {

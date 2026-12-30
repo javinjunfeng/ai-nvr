@@ -718,6 +718,11 @@
                     <div class="set-edit">
                         <input type="number" id="setSharePollInput" min="5" max="3600" step="1">
                     </div>
+                    <label>共享链接公开访问地址（可选，留空使用当前访问地址）</label>
+                    <div class="set-edit">
+                        <input type="text" id="setSharePublicBase" placeholder="如 http://nas.example.com:9099 或 https://ainvr.example.com">
+                    </div>
+                    <p class="muted small">飞牛统一网关会在转发前校验 fnOS 登录态，无痕浏览器/未登录电视直接打开网关链接会提示 invalid token。填写本机 9099 端口地址或指向本应用的反向代理地址后，共享链接会改用该地址（无需 fnOS 登录）。</p>
                     <div class="set-actions">
                         <button class="btn primary" id="btnSaveShare" type="button">保存并应用</button>
                     </div>
@@ -1421,6 +1426,6 @@
 <script src="presence.js?v=126"></script>
 <script src="annotations.js?v=128"></script>
 <script src="identity-test.js?v=128"></script>
-<script src="app.js?v=131"></script>
+<script src="app.js?v=132"></script>
 </body>
 </html>

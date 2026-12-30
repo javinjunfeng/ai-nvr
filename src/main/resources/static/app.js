@@ -1416,6 +1416,32 @@
         return appUrl('share/' + encodeURIComponent(token));
     }
 
+    function sharePublicBaseUrl() {
+        var sh = state.settings && state.settings.share;
+        return sh && sh.publicBaseUrl ? String(sh.publicBaseUrl).trim() : '';
+    }
+
+    /** 共享链接：配置了公开地址时使用公开地址，否则使用当前访问地址（fnOS 网关下需登录态）。 */
+    function publicShareUrl(token) {
+        var base = sharePublicBaseUrl();
+        if (!base) return boardShareUrl(token);
+        var trimmed = base.replace(/\/+$/, '');
+        if (/\/app\/[^/]+$/.test(trimmed)) return trimmed + '/share/' + encodeURIComponent(token);
+        return trimmed + appRootPath() + 'share/' + encodeURIComponent(token);
+    }
+
+    /** 直连本机 TCP 9099 端口的共享链接，不经过 fnOS 统一网关，无痕/未登录环境可用。 */
+    function directShareUrl(token) {
+        try {
+            var u = new URL(boardShareUrl(token));
+            u.protocol = 'http:';
+            if (!u.port || u.port === '80' || u.port === '443') u.port = '9099';
+            return u.toString();
+        } catch (e) {
+            return boardShareUrl(token);
+        }
+    }
+
     /** 生成 Webhook 完整地址。 */
     function webhookUrl() {
         return appUrl('share-event');
@@ -1459,9 +1485,15 @@
             + '  <div class="board-cred-box">'
             + '    <div class="cred-item">'
             + '      <label>共享链接（免登录）</label>'
-            + '      <div class="cred-row"><input type="text" readonly value="' + esc(boardShareUrl(b.shareToken)) + '">'
+            + '      <div class="cred-row"><input type="text" readonly value="' + esc(publicShareUrl(b.shareToken)) + '">'
             + '      <button class="btn tiny" data-bact="copy-link" type="button">复制</button></div>'
             + '    </div>'
+            + '    <div class="cred-item">'
+            + '      <label>直连链接（无痕浏览器/电视推荐，不经 fnOS 网关）</label>'
+            + '      <div class="cred-row"><input type="text" readonly value="' + esc(directShareUrl(b.shareToken)) + '">'
+            + '      <button class="btn tiny" data-bact="copy-direct-link" type="button">复制</button></div>'
+            + '    </div>'
+            + '    <p class="muted small">飞牛统一网关会先校验 fnOS 登录态，无痕浏览器直接打开网关链接会返回 invalid token；未登录环境请使用直连链接（需能访问 NAS 的 9099 端口），或在设置 → 共享看板参数填写公开访问地址。</p>'
             + '    <div class="cred-item">'
             + '      <label>Webhook 密钥（请求头 X-Share-Secret）</label>'
             + '      <div class="cred-row"><input type="text" readonly value="' + esc(b.webhookSecret) + '">'
@@ -1576,7 +1608,8 @@
         var id = card.getAttribute('data-id');
         var b = state.boards.find(function (x) { return x.id === id; });
         var act = btn.getAttribute('data-bact');
-        if (act === 'copy-link') { copyText(boardShareUrl(b.shareToken)); return; }
+        if (act === 'copy-link') { copyText(publicShareUrl(b.shareToken)); return; }
+        if (act === 'copy-direct-link') { copyText(directShareUrl(b.shareToken)); return; }
         if (act === 'copy-secret') { copyText(b.webhookSecret); return; }
         // v2.0.1 看板预览：直接新开免登录展示页，所见即观众所见
         if (act === 'preview') { window.open(boardShareUrl(b.shareToken), '_blank'); return; }
@@ -2456,6 +2489,7 @@
             $('setShareHeartbeatInput').value = sh.sseHeartbeatSec;
             $('setShareReloadInput').value = sh.pageReloadSec;
             $('setSharePollInput').value = sh.configPollSec;
+            if ($('setSharePublicBase')) $('setSharePublicBase').value = sh.publicBaseUrl || '';
             $('setShareHint').textContent = '默认值：事件 ' + sh.defaultEventDurationSec + 's、心跳 '
                 + sh.defaultSseHeartbeatSec + 's、兜底重载 ' + sh.defaultPageReloadSec + 's、轮询 '
                 + sh.defaultConfigPollSec + 's。';
@@ -3148,6 +3182,7 @@
         var heartbeatSec = parseInt($('setShareHeartbeatInput').value, 10);
         var reloadSec = parseInt($('setShareReloadInput').value, 10);
         var pollSec = parseInt($('setSharePollInput').value, 10);
+        var publicBase = $('setSharePublicBase') ? $('setSharePublicBase').value.trim() : '';
         if (isNaN(eventSec) || eventSec < 5 || eventSec > 3600) { toast('事件画面时长需在 5～3600 秒之间', 'err'); return; }
         if (isNaN(heartbeatSec) || heartbeatSec < 1 || heartbeatSec > 300) { toast('SSE 心跳周期需在 1～300 秒之间', 'err'); return; }
         if (isNaN(reloadSec) || reloadSec < 0 || reloadSec > 86400) { toast('大屏兜底重载周期需在 0～86400 秒之间', 'err'); return; }
@@ -3159,7 +3194,7 @@
             await api('api/settings/share', {
                 method: 'PUT', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ eventDurationSec: eventSec, sseHeartbeatSec: heartbeatSec,
-                    pageReloadSec: reloadSec, configPollSec: pollSec })
+                    pageReloadSec: reloadSec, configPollSec: pollSec, publicBaseUrl: publicBase })
             });
             toast('共享看板参数已保存并应用', 'ok');
             await loadSettings();
@@ -4161,7 +4196,8 @@
     }
     function liveShareUrl(data) {
         var quality = $('liveShareQuality').value;
-        return absUrl(data.path + (quality === 'auto' ? '' : '?quality=' + quality));
+        var base = sharePublicBaseUrl() ? publicShareUrl(data.token) : absUrl(data.path);
+        return base + (quality === 'auto' ? '' : '?quality=' + quality);
     }
     function showLiveShare(data) {
         state.liveShare = data;

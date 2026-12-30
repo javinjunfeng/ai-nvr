@@ -61,6 +61,17 @@ class AppSettingsStoreTest {
     }
 
     @Test
+    void sharePublicBaseUrlPersistsAndCanBeCleared() {
+        AppSettingsStore store = new AppSettingsStore(dir);
+        assertEquals("", store.sharePublicBaseUrl());
+        store.saveSharePublicBaseUrl(" http://nas.example.com:9099/ ");
+        assertEquals("http://nas.example.com:9099/", store.sharePublicBaseUrl());
+        assertEquals("http://nas.example.com:9099/", new AppSettingsStore(dir).sharePublicBaseUrl());
+        store.saveSharePublicBaseUrl("");
+        assertEquals("", store.sharePublicBaseUrl());
+    }
+
+    @Test
     void failedSaveDoesNotPublishUnsavedSettings() throws Exception {
         AppSettingsStore store = new AppSettingsStore(dir);
         store.saveDeviceQuality("d1", "2");

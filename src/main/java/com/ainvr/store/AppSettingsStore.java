@@ -59,6 +59,7 @@ public class AppSettingsStore {
     private static final String KEY_SHARE_SSE_HEARTBEAT_SEC = "shareSseHeartbeatSec";
     private static final String KEY_SHARE_PAGE_RELOAD_SEC = "sharePageReloadSec";
     private static final String KEY_SHARE_CONFIG_POLL_SEC = "shareConfigPollSec";
+    private static final String KEY_SHARE_PUBLIC_BASE_URL = "sharePublicBaseUrl";
 
     /** 按 DID 的取流清晰度覆盖：{@code {did: "0|1|2|3"}}，未配置=按型号自动。 */
     private static final String KEY_DEVICE_QUALITY = "deviceQuality";
@@ -285,6 +286,20 @@ public class AppSettingsStore {
 
     public Integer shareConfigPollSec() {
         return getInteger(KEY_SHARE_CONFIG_POLL_SEC);
+    }
+
+    /** 共享看板公开访问基础地址（如 http://nas.example.com:9099 或 https://ainvr.example.com），留空表示使用当前访问地址。 */
+    public String sharePublicBaseUrl() {
+        Object value = all().get(KEY_SHARE_PUBLIC_BASE_URL);
+        return value == null ? "" : String.valueOf(value).trim();
+    }
+
+    /** 保存或清除共享看板公开访问基础地址。 */
+    public synchronized void saveSharePublicBaseUrl(String url) {
+        Map<String, Object> m = all();
+        String value = url == null ? "" : url.trim();
+        putOrRemove(m, KEY_SHARE_PUBLIC_BASE_URL, value.isEmpty() ? null : value);
+        persist(m);
     }
 
     /**

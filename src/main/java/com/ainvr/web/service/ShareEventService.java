@@ -251,6 +251,7 @@ public class ShareEventService {
         m.put("defaultPageReloadSec", d.getPageReloadSec());
         m.put("configPollSec", effectiveConfigPollSec());
         m.put("defaultConfigPollSec", d.getConfigPollSec());
+        m.put("publicBaseUrl", settingsStore.sharePublicBaseUrl());
         return m;
     }
 
@@ -260,6 +261,12 @@ public class ShareEventService {
      */
     public synchronized Map<String, Object> updateShare(long eventDurationSec, long sseHeartbeatSec,
                                                         long pageReloadSec, long configPollSec) {
+        return updateShare(eventDurationSec, sseHeartbeatSec, pageReloadSec, configPollSec, null);
+    }
+
+    public synchronized Map<String, Object> updateShare(long eventDurationSec, long sseHeartbeatSec,
+                                                        long pageReloadSec, long configPollSec,
+                                                        String publicBaseUrl) {
         if (eventDurationSec < 5 || eventDurationSec > 3600) {
             throw ApiException.badRequest("事件画面时长需在 5～3600 秒之间");
         }
@@ -278,9 +285,35 @@ public class ShareEventService {
                 sseHeartbeatSec == d.getSseHeartbeatSec() ? null : (int) sseHeartbeatSec,
                 pageReloadSec == d.getPageReloadSec() ? null : (int) pageReloadSec,
                 configPollSec == d.getConfigPollSec() ? null : (int) configPollSec);
+        if (publicBaseUrl != null) {
+            String normalized = normalizePublicBaseUrl(publicBaseUrl);
+            settingsStore.saveSharePublicBaseUrl(normalized);
+            log.info("共享看板公开访问地址已更新：{}", normalized.isEmpty() ? "（使用当前地址）" : normalized);
+        }
         log.info("共享看板参数已更新：事件时长 {}s、心跳 {}s、兜底重载 {}s、配置轮询 {}s",
                 eventDurationSec, sseHeartbeatSec, pageReloadSec, configPollSec);
         return shareSettingsInfo();
+    }
+
+    /** 校验并规范化共享链接公开地址；空串表示清除。 */
+    public static String normalizePublicBaseUrl(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        String text = value.trim();
+        if (text.length() > 500) {
+            throw ApiException.badRequest("共享链接公开地址不能超过 500 个字符");
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(text);
+            String scheme = uri.getScheme();
+            if (uri.getHost() == null || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+                throw new IllegalArgumentException();
+            }
+        } catch (IllegalArgumentException error) {
+            throw ApiException.badRequest("共享链接公开地址需为有效的 http/https 地址");
+        }
+        return text.replaceAll("/+$", "");
     }
 
     @PreDestroy
