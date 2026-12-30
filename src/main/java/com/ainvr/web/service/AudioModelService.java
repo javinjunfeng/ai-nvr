@@ -92,7 +92,7 @@ public class AudioModelService {
             out.put("cpuThreads", settings.audioSettings().cpuThreads());
             out.put("recommendedModel", "ggml-small.bin");
         } else {
-            out.put("recommendedWindowSec", 1.5);
+            out.put("recommendedWindowSec", 5.0);
             out.put("recommendedHopSec", 0.75);
             out.put("recommendedThreshold", settings.audioSettings().threshold());
             out.put("recommendedConfirmWindows", "3 个窗口至少 2 个");
@@ -102,7 +102,7 @@ public class AudioModelService {
 
     public Map<String, Object> recommendations() {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("classifier", Map.of("file", CLASSIFIER_FILE, "windowSec", 1.5,
+        out.put("classifier", Map.of("file", CLASSIFIER_FILE, "windowSec", 5.0,
                 "hopSec", 0.75, "threshold", 0.75, "confirmWindows", 3,
                 "confirmRequired", 2, "cooldownSec", 45));
         out.put("asr", Map.of("file", ASR_FILE, "model", "whisper.cpp small",

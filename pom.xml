@@ -13,7 +13,7 @@
 
     <groupId>com.ainvr</groupId>
     <artifactId>ainvr</artifactId>
-    <version>2.5.14</version>
+    <version>2.5.15</version>
     <packaging>jar</packaging>
     <name>aiNVR</name>
     <description>aiNVR：AI 增强小米摄像头 NVR（miss/mess + CS2 私有协议直连、画面变动侦测与本地 AI 事件、Web 控制台），基于 i-nvr by IndSvr 以 GPL-2.0 二次开发</description>

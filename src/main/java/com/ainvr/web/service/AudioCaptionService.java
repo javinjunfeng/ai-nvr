@@ -18,6 +18,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,30 +40,47 @@ public class AudioCaptionService {
     private final Map<String, Set<SseEmitter>> emitters = new ConcurrentHashMap<>();
     private final Map<String, Set<Consumer<CaptionCue>>> listeners = new ConcurrentHashMap<>();
 
-    /** 字幕 cue，时间戳使用 epoch 毫秒。 */
+    /** 字幕 cue，时间戳使用 epoch 毫秒；eventType 非空表示音频事件提醒（如 baby_cry/cat_meow）。 */
     public record CaptionCue(String did, long seq, long startAt, long endAt,
                              String text, String language, double confidence,
-                             @JsonProperty("final") boolean fin) {
+                             @JsonProperty("final") boolean fin, String eventType) {
+        public CaptionCue(String did, long seq, long startAt, long endAt,
+                          String text, String language, double confidence, boolean fin) {
+            this(did, seq, startAt, endAt, text, language, confidence, fin, "");
+        }
+
         public CaptionCue {
             did = did == null ? "" : did.trim();
             text = text == null ? "" : text.trim();
             language = language == null || language.isBlank() ? "auto" : language.trim();
+            eventType = eventType == null ? "" : eventType.trim();
             endAt = Math.max(startAt, endAt);
             confidence = Math.max(0, Math.min(1, confidence));
         }
 
         public Map<String, Object> asMap() {
-            return Map.of("did", did, "seq", seq, "startAt", startAt, "endAt", endAt,
-                    "text", text, "language", language, "confidence", confidence, "final", fin);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("did", did);
+            out.put("seq", seq);
+            out.put("startAt", startAt);
+            out.put("endAt", endAt);
+            out.put("text", text);
+            out.put("language", language);
+            out.put("confidence", confidence);
+            out.put("final", fin);
+            if (!eventType.isBlank()) {
+                out.put("eventType", eventType);
+            }
+            return out;
         }
     }
 
-    /** 发布实时字幕。最终结果落盘，临时结果仅推送。 */
+    /** 发布实时字幕或音频事件提醒。文字字幕最终结果落盘，临时结果/事件提醒仅推送。 */
     public void publish(CaptionCue cue) {
-        if (cue == null || cue.did().isBlank() || cue.text().isBlank()) {
+        if (cue == null || cue.did().isBlank() || (cue.text().isBlank() && cue.eventType().isBlank())) {
             return;
         }
-        if (cue.fin()) {
+        if (cue.fin() && !cue.text().isBlank()) {
             persist(cue);
         }
         Set<SseEmitter> group = emitters.get(cue.did());

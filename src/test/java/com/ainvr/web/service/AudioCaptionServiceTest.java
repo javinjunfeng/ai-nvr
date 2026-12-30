@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +39,22 @@ class AudioCaptionServiceTest {
                 1_700_000_001_000L, 20).contains("00:00:00.000 --> 00:00:00.900"));
         assertTrue(service.srt("cam", 1_700_000_000_000L,
                 1_700_000_001_000L, 20).contains("00:00:00,000 --> 00:00:00,900"));
+        service.shutdown();
+    }
+
+    @Test
+    void eventOnlyCueIsPushedButNotPersistedAsCaption() {
+        System.setProperty("ainvr.data.dir", temp.toString());
+        DataDir.resetForTest();
+        AudioCaptionService service = new AudioCaptionService();
+        AtomicReference<AudioCaptionService.CaptionCue> seen = new AtomicReference<>();
+        service.addListener("cam", seen::set);
+        service.publish(new AudioCaptionService.CaptionCue("cam", 7, 1_700_000_000_000L,
+                1_700_000_001_500L, "", "auto", 0.88, true, "baby_cry"));
+
+        assertEquals("baby_cry", seen.get().eventType());
+        assertEquals("baby_cry", seen.get().asMap().get("eventType"));
+        assertTrue(service.query("cam", 1_700_000_000_000L, 1_700_000_010_000L, 20).isEmpty());
         service.shutdown();
     }
 }

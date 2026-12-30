@@ -22,6 +22,10 @@ JAVA_OPTS="${JAVA_OPTS} -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.
 # 避免容器内 /dev/random 熵不足阻塞 SecureRandom 初始化。二者都不改变应用行为，
 # 也不受 install_callback 重写 jvm.conf 影响（始终在最后追加）。
 JAVA_OPTS="${JAVA_OPTS} -Xshare:auto -Djava.security.egd=file:/dev/urandom"
+# 内置 whisper.cpp 可执行文件，供本地语音识别与字幕使用。
+if [ -x "${TRIM_APPDEST}/bin/whisper-cli" ]; then
+  JAVA_OPTS="${JAVA_OPTS} -Dainvr.whisper.cpp=${TRIM_APPDEST}/bin/whisper-cli"
+fi
 # v2.3.1 第二十七轮：OOM 时自动转储堆快照到应用数据目录 logs/（相对 CWD=PKGVAR）。
 # 2026-11-25 凌晨三路取流线程连环 Java heap OOM 无现场可查，加此参数后下次 OOM
 # 直接留 hprof 取证，不再盲猜泄漏点。堆转储约 512MB，注意 logs 目录容量。

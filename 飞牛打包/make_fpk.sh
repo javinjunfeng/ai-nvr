@@ -72,6 +72,13 @@ mkdir -p build/app/ui/images
 [ -f input/icons/ICON.PNG ] && cp input/icons/ICON.PNG build/ICON.PNG && cp input/icons/ICON.PNG build/app/ui/images/icon-64.png
 [ -f input/icons/ICON_256.PNG ] && cp input/icons/ICON_256.PNG build/ICON_256.PNG && cp input/icons/ICON_256.PNG build/app/ui/images/icon-256.png
 
+echo "==> 复制内置可执行文件（whisper.cpp CLI）"
+if [ -d input/bin ]; then
+  mkdir -p build/app/bin
+  cp -R input/bin/. build/app/bin/
+  chmod +x build/app/bin/* 2>/dev/null || true
+fi
+
 echo "==> 确保脚本为 LF + 可执行"
 for f in build/cmd/*; do
   perl -pi -e 's/\r$//' "$f"

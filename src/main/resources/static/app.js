@@ -2477,6 +2477,34 @@
 
     var audioModelPollTimer = null;
 
+    function audioReasonText(reason) {
+        if (reason === 'disabled') return '未启用';
+        if (reason === 'model_missing') return '模型未下载';
+        if (reason === 'executor_missing') return '未找到 whisper-cli 可执行文件';
+        if (reason === 'ready') return '就绪';
+        return reason || '未知';
+    }
+
+    function audioStatusText(a) {
+        if (!a) return '';
+        if (!a.enabled) return '音频分析未启用';
+        var st = a.status || {};
+        var asr = a.asrStatus || {};
+        var parts = ['音频分析已启用，已订阅 ' + (st.subscriptions == null ? 0 : st.subscriptions) + ' 路摄像头'];
+        if (a.babyCryEnabled || a.catMeowEnabled) {
+            var cs = st.classifierStatus || {};
+            if (cs.ready) parts.push('声音分类模型已就绪');
+            else if (!cs.modelAvailable) parts.push('声音分类模型未下载');
+            else if (cs.error) parts.push('声音分类模型加载失败：' + cs.error);
+            else parts.push('声音分类模型待加载');
+        }
+        if (a.asrEnabled) {
+            parts.push(asr.ready ? '语音识别已就绪（' + (asr.executorPath || asr.executor || 'whisper-cli') + '）'
+                : '语音识别不可用：' + audioReasonText(asr.reason));
+        }
+        return parts.join('；');
+    }
+
     async function loadAudioSettings() {
         try {
             var a = await api('api/audio/config');
@@ -2506,7 +2534,7 @@
                 audioModelPollTimer = null;
             }
             $('setAudioRetention').value = a.retentionDays == null ? 30 : a.retentionDays;
-            $('setAudioHint').textContent = a.status || (a.enabled ? '音频分析已启用' : '音频分析未启用');
+            $('setAudioHint').textContent = audioStatusText(a);
         } catch (e) {
             if ($('setAudioHint')) $('setAudioHint').textContent = '读取音频设置失败：' + e.message;
         }
@@ -2559,7 +2587,7 @@
         try {
             var a = await api('api/audio/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             $('setAudioState').textContent = '已保存';
-            $('setAudioHint').textContent = a.status || (a.enabled ? '音频分析已启用' : '音频分析未启用');
+            $('setAudioHint').textContent = audioStatusText(a);
             toast('音频与字幕设置已保存', 'ok');
         } catch (e) {
             $('setAudioState').textContent = '保存失败';
@@ -4312,14 +4340,15 @@
     }
 
     function publishCaption(detail) {
-        if (!detail || !detail.text) return;
+        if (!detail || (!detail.text && !detail.eventType)) return;
         if (detail.did && state.previewDid && String(detail.did) !== String(state.previewDid)) return;
-        showCaption('previewCaptionOverlay', detail.text, detail.final === false);
+        var eventLabel = detail.eventType === 'baby_cry' ? '检测到宝宝哭声' :
+            detail.eventType === 'cat_meow' ? '检测到猫叫声' :
+                detail.eventType ? '音频事件' : '';
+        if (detail.text) showCaption('previewCaptionOverlay', detail.text, detail.final === false);
+        else if (eventLabel) showCaption('previewCaptionOverlay', eventLabel, false);
         var status = $('previewAudioStatus');
-        if (status && detail.eventType) {
-            status.textContent = detail.eventType === 'baby_cry' ? '检测到宝宝哭声' :
-                detail.eventType === 'cat_meow' ? '检测到猫叫声' : '音频事件';
-        }
+        if (status && eventLabel) status.textContent = eventLabel;
     }
     window.addEventListener('ainvr-audio-caption', function (event) { publishCaption(event.detail); });
 
