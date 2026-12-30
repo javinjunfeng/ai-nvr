@@ -50,6 +50,7 @@ public class AudioAnalysisService {
     private static final int MAX_BUFFER = 480_000;
     private static final double VAD_THRESHOLD = 0.008;
     private static final int MIN_SPEECH_SAMPLES = 8_000;
+    private static final int MIN_VOICED_SAMPLES = 4_800;
     private static final long SPEECH_END_SILENCE_MS = 1_500;
     private final StreamHub hub;
     private final CameraConnector connector;
@@ -249,9 +250,10 @@ public class AudioAnalysisService {
         synchronized (state) {
             if (state.lastTimestamp >= 0 && packet.timestampMs() + 100 < state.lastTimestamp) state.reset();
             state.lastTimestamp = packet.timestampMs();
+            long ts = state.wallTime(packet.timestampMs());
             for (short sample : samples) state.buffer.addLast(sample);
             while (state.buffer.size() > MAX_BUFFER) state.buffer.removeFirst();
-            processSpeech(did, state, samples, packet.timestampMs());
+            processSpeech(did, state, samples, ts);
             while (state.buffer.size() >= WINDOW) {
                 short[] window = new short[WINDOW];
                 int i = 0;
@@ -259,7 +261,7 @@ public class AudioAnalysisService {
                     if (i == WINDOW) break;
                     window[i++] = sample;
                 }
-                long end = Math.max(0, packet.timestampMs());
+                long end = Math.max(0, ts);
                 long start = Math.max(0, end - 5000);
                 analyzeWindow(did, state, window, start, end);
                 for (int n = 0; n < HOP && !state.buffer.isEmpty(); n++) state.buffer.removeFirst();
@@ -282,6 +284,7 @@ public class AudioAnalysisService {
             for (short sample : samples) state.speechBuffer.addLast(sample);
             while (state.speechBuffer.size() > 240_000) state.speechBuffer.removeFirst();
             if (state.speechBuffer.size() > maxSpeechBuffer.get()) maxSpeechBuffer.set(state.speechBuffer.size());
+            state.speechVoicedSamples += samples.length;
             state.lastVoiceAt = timestampMs;
         } else if (state.speechStartAt >= 0) {
             // 语音结束后的 500ms 静音也保留，便于 whisper 正确断句；至少累计 1.5 秒才转写。
@@ -289,11 +292,13 @@ public class AudioAnalysisService {
             while (state.speechBuffer.size() > 240_000) state.speechBuffer.removeFirst();
             if (state.speechBuffer.size() > maxSpeechBuffer.get()) maxSpeechBuffer.set(state.speechBuffer.size());
             if (timestampMs - state.lastVoiceAt < SPEECH_END_SILENCE_MS) return;
-            if (state.speechBuffer.size() < MIN_SPEECH_SAMPLES) {
+            if (state.speechBuffer.size() < MIN_SPEECH_SAMPLES
+                    || state.speechVoicedSamples < MIN_VOICED_SAMPLES) {
                 speechDiscardedShort.incrementAndGet();
                 state.speechBuffer.clear();
                 state.speechStartAt = -1;
                 state.lastVoiceAt = -1;
+                state.speechVoicedSamples = 0;
                 return;
             }
             short[] pcm = new short[state.speechBuffer.size()];
@@ -304,6 +309,7 @@ public class AudioAnalysisService {
             state.speechBuffer.clear();
             state.speechStartAt = -1;
             state.lastVoiceAt = -1;
+            state.speechVoicedSamples = 0;
             String language = cfg.language();
             speechSubmitted.incrementAndGet();
             try {
@@ -420,6 +426,9 @@ public class AudioAnalysisService {
         long lastTimestamp = -1;
         long speechStartAt = -1;
         long lastVoiceAt = -1;
+        long speechVoicedSamples;
+        long tsRawBase = -1;
+        long tsWallBase;
         long captionSeq;
         private OpusAudioDecoder opusDecoder;
 
@@ -439,7 +448,21 @@ public class AudioAnalysisService {
 
         synchronized void reset() {
             buffer.clear(); speechBuffer.clear(); votes.clear(); publishedEventIds.clear(); lastTimestamp = -1;
-            speechStartAt = -1; lastVoiceAt = -1;
+            speechStartAt = -1; lastVoiceAt = -1; speechVoicedSamples = 0;
+            tsRawBase = -1; tsWallBase = 0;
+        }
+
+        /** 部分机型音频时间戳是设备低 32 位毫秒时钟，映射为当前 epoch 毫秒，供字幕/回放/成片按时间检索。 */
+        synchronized long wallTime(long raw) {
+            long now = System.currentTimeMillis();
+            if (Math.abs(raw - now) <= 86_400_000L) {
+                return raw;
+            }
+            if (tsRawBase < 0 || raw < tsRawBase) {
+                tsRawBase = raw;
+                tsWallBase = now;
+            }
+            return tsWallBase + (raw - tsRawBase);
         }
     }
 }

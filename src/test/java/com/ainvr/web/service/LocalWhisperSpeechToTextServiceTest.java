@@ -63,6 +63,14 @@ class LocalWhisperSpeechToTextServiceTest {
     }
 
     @Test
+    void filtersWhisperHallucinationText() {
+        assertTrue(LocalWhisperSpeechToTextService.isLikelyHallucination("(字幕by索兰娅)"));
+        assertTrue(LocalWhisperSpeechToTextService.isLikelyHallucination("呃呃呃呃呃呃"));
+        assertTrue(LocalWhisperSpeechToTextService.isLikelyHallucination("请不吝点赞 订阅 转发"));
+        assertFalse(LocalWhisperSpeechToTextService.isLikelyHallucination("你好，今天天气不错"));
+    }
+
+    @Test
     void reportsExecutorMissingWhenWhisperCliNotFound() {
         System.setProperty("ainvr.data.dir", temp.toString());
         DataDir.resetForTest();

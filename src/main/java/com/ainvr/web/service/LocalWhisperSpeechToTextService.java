@@ -124,6 +124,12 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
             command.add("-t");
             command.add(String.valueOf(cfg.cpuThreads()));
             command.add("-nt");
+            command.add("-mc");
+            command.add("0");
+            command.add("-sns");
+            command.add("-nth");
+            command.add("0.75");
+            command.add("-nf");
             command.add("-otxt");
             command.add("-of");
             command.add(prefix.toString());
@@ -155,6 +161,11 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
             String text = Files.readString(textFile, StandardCharsets.UTF_8).trim();
             if (text.isEmpty()) {
                 lastError = "whisper.cpp 返回空文本";
+                return Optional.empty();
+            }
+            if (isLikelyHallucination(text)) {
+                lastError = "已过滤疑似幻听文本：" + (text.length() > 80 ? text.substring(0, 80) : text);
+                log.debug("忽略 whisper 疑似幻听文本：{}", text);
                 return Optional.empty();
             }
             lastError = "";
@@ -258,6 +269,31 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
 
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase().contains("win");
+    }
+
+    /** 过滤静音/噪声下 Whisper 常见的幻听字幕与重复单字。 */
+    static boolean isLikelyHallucination(String text) {
+        if (text == null) {
+            return true;
+        }
+        String compact = text.replaceAll("\\s+", "").trim();
+        if (compact.isEmpty()) {
+            return true;
+        }
+        String lower = text.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("字幕by") || lower.contains("字幕由") || lower.contains("索兰娅")
+                || lower.contains("amara.org") || lower.contains("请不吝点赞")
+                || (lower.contains("订阅") && lower.contains("转发"))
+                || lower.contains("thanks for watching") || lower.contains("subscribe")) {
+            return true;
+        }
+        if (compact.matches("^[（(].*[)）]$") && compact.matches(".*(字幕|subtitle|amara).*")) {
+            return true;
+        }
+        if (compact.matches("^(.)\\1{3,}$")) {
+            return true;
+        }
+        return compact.matches("^[\\p{Punct}，。！？、；：…—\\-]+$");
     }
 
     private static String effectiveLanguage(String language) {
