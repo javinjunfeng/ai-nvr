@@ -48,9 +48,9 @@ public class AudioAnalysisService {
     private static final int WINDOW = 80_000;
     private static final int HOP = 12_000;
     private static final int MAX_BUFFER = 480_000;
-    private static final double VAD_THRESHOLD = 0.010;
-    private static final int MIN_SPEECH_SAMPLES = 12_000;
-    private static final long SPEECH_END_SILENCE_MS = 600;
+    private static final double VAD_THRESHOLD = 0.008;
+    private static final int MIN_SPEECH_SAMPLES = 8_000;
+    private static final long SPEECH_END_SILENCE_MS = 1_500;
     private final StreamHub hub;
     private final CameraConnector connector;
     private final DeviceCatalog catalog;
@@ -68,6 +68,8 @@ public class AudioAnalysisService {
     private final AtomicLong voicedPackets = new AtomicLong();
     private final AtomicLong windowsAnalyzed = new AtomicLong();
     private final AtomicLong speechSubmitted = new AtomicLong();
+    private final AtomicLong speechDiscardedShort = new AtomicLong();
+    private final AtomicLong maxSpeechBuffer = new AtomicLong();
     private final AtomicLong speechNoResult = new AtomicLong();
     private final AtomicLong captionsPublished = new AtomicLong();
     private volatile int lastAudioCodec = -1;
@@ -187,6 +189,8 @@ public class AudioAnalysisService {
         diag.put("voicedPackets", voicedPackets.get());
         diag.put("windowsAnalyzed", windowsAnalyzed.get());
         diag.put("speechSubmitted", speechSubmitted.get());
+        diag.put("speechDiscardedShort", speechDiscardedShort.get());
+        diag.put("maxSpeechBuffer", maxSpeechBuffer.get());
         diag.put("speechNoResult", speechNoResult.get());
         diag.put("captionsPublished", captionsPublished.get());
         diag.put("lastAudioCodec", lastAudioCodec);
@@ -277,13 +281,16 @@ public class AudioAnalysisService {
             }
             for (short sample : samples) state.speechBuffer.addLast(sample);
             while (state.speechBuffer.size() > 240_000) state.speechBuffer.removeFirst();
+            if (state.speechBuffer.size() > maxSpeechBuffer.get()) maxSpeechBuffer.set(state.speechBuffer.size());
             state.lastVoiceAt = timestampMs;
         } else if (state.speechStartAt >= 0) {
             // 语音结束后的 500ms 静音也保留，便于 whisper 正确断句；至少累计 1.5 秒才转写。
             for (short sample : samples) state.speechBuffer.addLast(sample);
             while (state.speechBuffer.size() > 240_000) state.speechBuffer.removeFirst();
+            if (state.speechBuffer.size() > maxSpeechBuffer.get()) maxSpeechBuffer.set(state.speechBuffer.size());
             if (timestampMs - state.lastVoiceAt < SPEECH_END_SILENCE_MS) return;
             if (state.speechBuffer.size() < MIN_SPEECH_SAMPLES) {
+                speechDiscardedShort.incrementAndGet();
                 state.speechBuffer.clear();
                 state.speechStartAt = -1;
                 state.lastVoiceAt = -1;
