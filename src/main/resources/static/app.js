@@ -7452,6 +7452,7 @@
         pb.dateStr = $('pbDate').value || localDateStr(new Date());
         if (!pb.did) { $('tlBlocks').innerHTML = '<div class="tl-no">请先选择摄像头</div>'; return; }
         pb.dayStart = new Date(pb.dateStr + 'T00:00:00').getTime();
+        updatePbCaptionLink();
         pb.idx = -1; pb.curStart = 0;
         pb.captionCues = []; pb.captionCueIndex = -1;
         clearCaption('pbCaptionOverlay');
@@ -7511,6 +7512,23 @@
             state.pb.captionCues = [];
             clearCaption('pbCaptionOverlay');
         }
+    }
+
+    function updatePbCaptionLink() {
+        var a = $('btnPbCaptions');
+        var pb = state.pb;
+        if (!a) return;
+        if (!pb.did || !pb.dayStart) {
+            a.href = '#';
+            a.classList.add('disabled');
+            return;
+        }
+        var from = pb.dayStart;
+        var to = pb.dayStart + 86_400_000;
+        a.href = withToken(appUrl('api/audio/captions.srt?did=' + encodeURIComponent(pb.did)
+            + '&fromMs=' + from + '&toMs=' + to));
+        a.setAttribute('download', 'ainvr-captions-' + (pb.dateStr || '') + '.srt');
+        a.classList.remove('disabled');
     }
 
     function updatePlaybackCaption() {
