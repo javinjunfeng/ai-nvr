@@ -17,6 +17,7 @@
         boardEditId: null,
         hls: null,
         previewDid: null,
+        previewSound: false,
         audioWsDid: null,
         audioWsRetry: null,
         audioWs: null,
@@ -5250,7 +5251,8 @@
         var didM = /hls\/([^\/?]+)\/index\.m3u8/.exec(url || '');
         // v2.3.1 第四十二轮：canvas 直解优先（全平台统一）——WebCodecs 硬解 + canvas 贴帧，
         // 不经过任何媒体元素，系统播放器无从接管；失败自动回退 MMS/原链路。
-        if (didM && canvasAllowed()) {
+        // 用户开启声音时不走 canvas（canvas 直解暂无音轨），改用 MSE/MMS/原生链路并解除静音。
+        if (didM && canvasAllowed() && !state.previewSound) {
             var cr = mountPreviewCanvas(video, didM[1]);
             if (cr) { reportMountPath('canvas'); return cr; }
         }
@@ -5355,6 +5357,7 @@
         previewAi.stop();
         cancelPtzCompat(); // 换设备 / 重开预览时清掉上一次的临时跟手状态
         state.previewDid = did;
+        state.previewSound = false;
         state.forceCompat = false;
         state.mountPathReported = false; // 第四十七轮：每次打开预览都上报一次挂载路径
         crumb('open ' + did);
@@ -5370,6 +5373,8 @@
         $('btnTalkFs').hidden = !!c.external;
         if (!c.external) loadPreviewControls(did);
         var video = $('previewVideo');
+        video.muted = true;
+        if ($('btnPreviewMute')) $('btnPreviewMute').textContent = '🔊 声音开';
         video.hidden = false;
         video.style.visibility = 'visible';
         resetLiveShareUi();
@@ -9017,6 +9022,32 @@
                 }
                 if (v.paused) { v.play().catch(function () {}); } else { v.pause(); }
             }
+            /* 实时预览声音：canvas 直解路径没有音轨，开启声音时切回 MSE/原生链路。 */
+            function syncPreviewMuteButton() {
+                var b = $('btnPreviewMute');
+                var v = $('previewVideo');
+                if (!b) return;
+                var muted = !state.previewSound || (v && v.muted);
+                b.textContent = muted ? '🔊 声音开' : '🔇 静音';
+            }
+            $('btnPreviewMute').addEventListener('click', function () {
+                state.previewSound = !state.previewSound;
+                var v = $('previewVideo');
+                if (state.previewSound) {
+                    var did = state.previewDid;
+                    var c = did ? findDevice(did) : null;
+                    if (state.liveCanvas && c) {
+                        applyPreviewPlayback(did, withToken(c.hlsUrl));
+                        v = $('previewVideo');
+                    }
+                    if (v) { v.muted = false; try { v.play().catch(function () {}); } catch (e) {} }
+                } else if (v) {
+                    v.muted = true;
+                }
+                syncPreviewMuteButton();
+            });
+            syncPreviewMuteButton();
+
             $('btnPbPlay').addEventListener('click', togglePbPlay);
             $('btnPbMute').addEventListener('click', function () {
                 // 第四十二轮：canvas 直解画面暂无声音（跟进项：AudioDecoder+WebAudio 播 AAC）
