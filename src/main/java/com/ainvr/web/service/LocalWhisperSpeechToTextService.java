@@ -158,7 +158,8 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
                 log.warn("whisper.cpp 未生成结果文件：{}", tail(logFile));
                 return Optional.empty();
             }
-            String text = Files.readString(textFile, StandardCharsets.UTF_8).trim();
+            String text = ChineseScriptConverter.toSimplified(
+                    Files.readString(textFile, StandardCharsets.UTF_8).trim());
             if (text.isEmpty()) {
                 lastError = "whisper.cpp 返回空文本";
                 return Optional.empty();

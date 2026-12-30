@@ -83,6 +83,37 @@ public class EventClipService {
         events.addChangeListener(this::onEventChanged);
         events.addDeleteListener(this::onEventDeleted);
         worker.scheduleWithFixedDelay(this::gcSafe, 60, 600, TimeUnit.SECONDS);
+        // 服务重启会丢失内存中的生成队列：把 QUEUED/GENERATING 的片段重新入队，
+        // 避免事件列表永久停在「片段生成中」。
+        worker.execute(this::resumePendingSafe);
+    }
+
+    private void resumePendingSafe() {
+        try {
+            int resumed = 0;
+            for (ClipRecord rec : clips.snapshot().values()) {
+                if (!ClipStore.STATUS_QUEUED.equals(rec.status())
+                        && !ClipStore.STATUS_GENERATING.equals(rec.status())) {
+                    continue;
+                }
+                if (events.find(rec.eventId()).isEmpty()) {
+                    clips.remove(rec.eventId());
+                    continue;
+                }
+                if (rec.startMs() <= 0 || rec.endMs() <= rec.startMs()) {
+                    continue;
+                }
+                if (pending.add(rec.eventId())) {
+                    worker.execute(() -> runJob(rec.eventId()));
+                    resumed++;
+                }
+            }
+            if (resumed > 0) {
+                log.info("事件成片恢复入队 {} 条（服务重启后续跑）", resumed);
+            }
+        } catch (Throwable error) {
+            log.warn("事件成片恢复队列失败：{}", error.toString());
+        }
     }
 
     @PreDestroy
