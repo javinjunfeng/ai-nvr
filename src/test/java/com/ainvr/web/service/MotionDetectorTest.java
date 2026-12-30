@@ -108,6 +108,37 @@ class MotionDetectorTest {
         return encode(img);
     }
 
+    private static byte[] litScene(int offset) throws IOException {
+        BufferedImage img = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 64; y++) {
+            for (int x = 0; x < 64; x++) {
+                int base = 45 + x * 2 + y;
+                int value = Math.max(0, Math.min(255, base + offset));
+                img.setRGB(x, y, new Color(value, Math.min(255, value + 8), Math.min(255, value + 16)).getRGB());
+            }
+        }
+        Graphics2D g = img.createGraphics();
+        g.setColor(new Color(Math.max(0, Math.min(255, 30 + offset)), 80, 120));
+        g.fillRect(8, 12, 18, 30);
+        g.setColor(new Color(180, Math.max(0, Math.min(255, 80 + offset)), 40));
+        g.fillOval(38, 20, 16, 24);
+        g.dispose();
+        return encode(img);
+    }
+
+    private static byte[] texturedScene(boolean bright) throws IOException {
+        BufferedImage img = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < 64; y++) {
+            for (int x = 0; x < 64; x++) {
+                int texture = ((x / 4 + y / 4) & 1) == 0 ? 12 : -12;
+                int base = 24 + (x * 3 + y * 5) % 180 + texture;
+                int luminance = bright ? Math.min(255, base + 45) : base;
+                img.setRGB(x, y, new Color(luminance, luminance, luminance).getRGB());
+            }
+        }
+        return encode(img);
+    }
+
     private static byte[] encode(BufferedImage img) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ImageIO.write(img, "jpg", out);
@@ -226,6 +257,35 @@ class MotionDetectorTest {
         Map<?, ?> one = (Map<?, ?>) ((Map<?, ?>) detector.status().get("devices")).get(DID);
         assertEquals("低照度帧已跳过", one.get("lastError"));
         assertFalse(((String) one.get("lastError")).isEmpty());
+    }
+
+    @Test
+    void globalLightShiftIsAbsorbedWithoutMotionEvent() throws Exception {
+        config.set(cfg(true, 0.12, 1, 5, 2, 0));
+        currentFrame.set(litScene(0));
+        tickAfter(1000);
+        MotionDetector.HashResult base = MotionDetector.hash(litScene(0));
+        MotionDetector.HashResult brighter = MotionDetector.hash(litScene(24));
+        assertTrue(Math.abs(brighter.luma() - base.luma()) >= MotionDetector.LIGHT_SHIFT_MIN);
+        currentFrame.set(litScene(24));
+        MotionDetector.SampleResult result = detector.sample(DID);
+        assertFalse(result.triggered());
+        assertEquals(0, events.size());
+        assertEquals("全局光照变化已忽略", result.error());
+    }
+
+    @Test
+    void globalLightChangeInSameSceneDoesNotTriggerMotion() throws Exception {
+        config.set(cfg(true, 0.12, 1, 5, 2, 0));
+        currentFrame.set(texturedScene(false));
+        tickAfter(1000);
+        tickAfter(1000);
+
+        currentFrame.set(texturedScene(true));
+        tickAfter(1000);
+        tickAfter(1000);
+
+        assertEquals(0, events.size(), "同一场景整体变亮不应产生画面变化事件");
     }
 
     @Test

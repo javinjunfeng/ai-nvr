@@ -62,6 +62,10 @@ public class MotionDetector {
      * 首帧当作新基准（不触发），避免灰屏被误报为事件。
      */
     static final int NOSIGNAL_STD = 6;
+    /** 全局曝光变化至少达到该亮度差，才进入光照变化判定。 */
+    static final int LIGHT_SHIFT_MIN = 12;
+    /** 扣除全局亮度偏移后，8×8 灰度平均残差低于该值视为光照变化。 */
+    static final int LIGHT_RESIDUAL_MAX = 10;
     private static final int HASH_BITS = 64;
 
     private final LiveFrameService frames;
@@ -279,8 +283,7 @@ public class MotionDetector {
         boolean broken = !lowLuma && !noSignal && FrameQuality.isBroken(img);
         if (noSignal || broken) {
             s.inNoSignal = true;
-            s.baselineBits = h.bits();
-            s.hasBaseline = true;
+            setBaseline(s, h);
             s.confirm = 0;
             s.lastScore = 0;
             s.lastLuma = h.luma();
@@ -323,8 +326,7 @@ public class MotionDetector {
 
         boolean silent = now < s.silentUntilMs;
         if (firstFrame || h.luma() < MIN_LUMA) {
-            s.baselineBits = h.bits();
-            s.hasBaseline = true;
+            setBaseline(s, h);
             s.confirm = 0;
             if (h.luma() < MIN_LUMA) {
                 s.lastError = "低照度帧已跳过";
@@ -335,8 +337,7 @@ public class MotionDetector {
         }
 
         if (silent) {
-            s.baselineBits = h.bits();
-            s.hasBaseline = true;
+            setBaseline(s, h);
             s.confirm = 0;
             return new SampleResult(did, score, cfg.threshold(), h.luma(), 0, false,
                     true, remainingSec(s.lastEventAtMs + cfg.cooldownMs(), now),
@@ -344,6 +345,13 @@ public class MotionDetector {
         }
 
         boolean cooled = now - s.lastEventAtMs >= cfg.cooldownMs();
+        if (isGlobalLightChange(s, h)) {
+            setBaseline(s, h);
+            s.confirm = 0;
+            s.lastError = "全局光照变化已忽略";
+            return new SampleResult(did, 0, cfg.threshold(), h.luma(), 0, false,
+                    false, remainingSec(s.lastEventAtMs + cfg.cooldownMs(), now), 0L, s.lastError);
+        }
         if (score >= cfg.threshold()) {
             // 画面确实在变化（即便处于事件冷却期）：供自动录像状态机延长录制窗口。
             // 静默期（云台转动）与低照度帧不更新，避免把机械转动误当成持续运动。
@@ -352,8 +360,7 @@ public class MotionDetector {
             s.confirm = cooled ? s.confirm + 1 : 0;
         } else {
             s.confirm = 0;
-            s.baselineBits = h.bits(); // 画面回到稳定 / 缓慢漂移：基准跟随
-            s.hasBaseline = true;
+            setBaseline(s, h); // 画面回到稳定 / 缓慢漂移：基准跟随
         }
         boolean trigger = cooled && s.confirm >= cfg.confirmFrames();
         if (trigger) {
@@ -365,8 +372,7 @@ public class MotionDetector {
             s.triggered++;
             s.lastEventAtMs = now;
             s.confirm = 0;
-            s.baselineBits = h.bits(); // 新画面成为基准，静止后不再重复报警
-            s.hasBaseline = true;
+            setBaseline(s, h); // 新画面成为基准，静止后不再重复报警
             log.info("[{}] 运动侦测触发 event，score={} luma={}", did, round3(score), h.luma());
         }
         return new SampleResult(did, score, cfg.threshold(), h.luma(), s.confirm, trigger,
@@ -431,7 +437,7 @@ public class MotionDetector {
                 varSum += d * d;
             }
             int std = (int) Math.round(Math.sqrt(varSum / HASH_BITS));
-            return new HashResult(bits, (int) avg, std);
+            return new HashResult(bits, (int) avg, std, v);
         } catch (RuntimeException e) {
             return null;
         }
@@ -445,8 +451,32 @@ public class MotionDetector {
         return Math.round(v * 1000.0) / 1000.0;
     }
 
-    /** 单帧哈希结果：感知哈希位、平均亮度、8×8 灰度亮度标准差（用于无信号/纯色帧判定）。 */
-    record HashResult(long bits, int luma, int std) {
+    /** 单帧哈希结果：感知哈希位、平均亮度、标准差和灰度数组（用于光照变化过滤）。 */
+    record HashResult(long bits, int luma, int std, int[] gray) {
+    }
+
+    private static void setBaseline(State state, HashResult hash) {
+        state.baselineBits = hash.bits();
+        state.baselineLuma = hash.luma();
+        state.baselineGray = hash.gray().clone();
+        state.hasBaseline = true;
+    }
+
+    static boolean isGlobalLightChange(State state, HashResult current) {
+        if (state.baselineGray == null || state.baselineGray.length != current.gray().length) {
+            return false;
+        }
+        int shift = current.luma() - state.baselineLuma;
+        if (Math.abs(shift) < LIGHT_SHIFT_MIN) {
+            return false;
+        }
+        long residual = 0;
+        int[] baseline = state.baselineGray;
+        int[] gray = current.gray();
+        for (int i = 0; i < gray.length; i++) {
+            residual += Math.abs((gray[i] - baseline[i]) - shift);
+        }
+        return residual / (double) gray.length <= LIGHT_RESIDUAL_MAX;
     }
 
     /** 一次采样的完整判定明细，便于调参时解释「为什么触发 / 为什么没触发」。 */
@@ -459,6 +489,8 @@ public class MotionDetector {
         boolean hasBaseline = false;
         boolean inNoSignal = false;
         long baselineBits = 0;
+        int baselineLuma = 0;
+        int[] baselineGray;
         int confirm = 0;
         long lastEventAtMs = 0;
         volatile long silentUntilMs = 0;
