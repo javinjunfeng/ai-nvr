@@ -5,6 +5,7 @@ import com.ainvr.store.DataDir;
 import com.ainvr.store.EventStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
 import javax.imageio.ImageIO;
 import java.awt.Graphics2D;
@@ -23,6 +24,9 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * v2.1.0 A2 本地 AI 检测：模型加载 + 推理管线冒烟（真实跑一次 ONNX 推理）。
@@ -129,6 +133,60 @@ class AiDetectServiceTest {
         events.markHandled(merged.id(), true);
         assertTrue(events.refineIfCurrent(merged.id(), merged.repeat(), "pet", List.of()).orElseThrow().handled());
         assertEquals("pet", new EventStore(tmp).find(merged.id()).orElseThrow().type());
+    }
+
+    @Test
+    void retriesFaceRecognitionWithHighResolutionSnapshotWhenLowResolutionMisses() throws Exception {
+        AppSettingsStore settings = new AppSettingsStore(tmp);
+        settings.saveRecognitionSettings(new com.ainvr.store.RecognitionSettings(true, 0.55, 0.05, 16));
+        EventStore events = new EventStore(tmp.resolve("events"));
+        FaceRecognitionService faces = Mockito.mock(FaceRecognitionService.class);
+        SnapshotService snapshots = Mockito.mock(SnapshotService.class);
+        byte[] lowResolution = {1};
+        byte[] highResolution = {2};
+        when(faces.recognize(any())).thenReturn(List.of());
+        when(snapshots.capture("cam")).thenReturn(highResolution);
+
+        AiDetectService service = new AiDetectService(settings, events, faces, null, snapshots) {
+            @Override
+            public List<Map<String, Object>> detect(byte[] jpeg) {
+                return List.of(new LinkedHashMap<>(Map.of("type", "person", "score", 0.8)));
+            }
+
+            @Override
+            public List<Map<String, Object>> detectAndRecognize(byte[] jpeg) {
+                if (jpeg == highResolution) {
+                    Map<String, Object> identified = new LinkedHashMap<>();
+                    identified.put("type", "person");
+                    identified.put("score", 0.95);
+                    identified.put("identityKind", "person");
+                    identified.put("identityId", "child");
+                    identified.put("identityName", "宝宝");
+                    return List.of(identified);
+                }
+                return List.of();
+            }
+        };
+        service.register();
+        try {
+            EventStore.AlarmEvent created = events.addOrMergeMotion(
+                    "cam", "客厅", "运动", 0.8, lowResolution, 0);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            EventStore.AlarmEvent refined;
+            do {
+                refined = events.find(created.id()).orElseThrow();
+                if (!"motion".equals(refined.type())) {
+                    break;
+                }
+                Thread.sleep(20);
+            } while (System.nanoTime() < deadline);
+
+            assertEquals("person", refined.type());
+            assertEquals("宝宝", refined.detections().get(0).get("identityName"));
+            verify(snapshots).capture("cam");
+        } finally {
+            service.shutdown();
+        }
     }
 
     /** 把模型放到临时数据目录并让 DataDir 指向它（测试结束自动清理）。 */

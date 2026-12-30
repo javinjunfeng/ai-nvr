@@ -97,6 +97,7 @@ public class AiDetectService {
     private final EventStore events;
     private final FaceRecognitionService faceRecognition;
     private final CatRecognitionService catRecognition;
+    private final SnapshotService snapshots;
 
     private final Object sessionLock = new Object();
     private volatile OrtSession session;
@@ -117,11 +118,13 @@ public class AiDetectService {
     @Autowired
     public AiDetectService(AppSettingsStore settingsStore, EventStore events,
                            FaceRecognitionService faceRecognition,
-                           CatRecognitionService catRecognition) {
+                           CatRecognitionService catRecognition,
+                           SnapshotService snapshots) {
         this.settingsStore = settingsStore;
         this.events = events;
         this.faceRecognition = faceRecognition;
         this.catRecognition = catRecognition;
+        this.snapshots = snapshots;
         ThreadFactory tf = r -> {
             Thread t = new Thread(r, "ai-detect");
             t.setDaemon(true);
@@ -133,7 +136,13 @@ public class AiDetectService {
 
     /** 兼容旧测试/调用：不接身份识别。 */
     public AiDetectService(AppSettingsStore settingsStore, EventStore events) {
-        this(settingsStore, events, null, null);
+        this(settingsStore, events, null, null, null);
+    }
+
+    public AiDetectService(AppSettingsStore settingsStore, EventStore events,
+                           FaceRecognitionService faceRecognition,
+                           CatRecognitionService catRecognition) {
+        this(settingsStore, events, faceRecognition, catRecognition, null);
     }
 
     @PostConstruct
@@ -217,6 +226,11 @@ public class AiDetectService {
                 return;
             }
             applyIdentities(jpeg, detections);
+            HighResolutionResult highResolution = retryIdentityAtHighResolution(eventId, repeat, detections);
+            if (highResolution != null) {
+                jpeg = highResolution.jpeg();
+                detections = highResolution.detections();
+            }
             if (detections.isEmpty()) {
                 return;
             }
@@ -227,6 +241,46 @@ public class AiDetectService {
         } catch (Exception ex) {
             log.warn("AI 分类失败 eventId={}: {}", eventId, ex.toString());
         }
+    }
+
+    private HighResolutionResult retryIdentityAtHighResolution(long eventId, int repeat,
+                                                               List<Map<String, Object>> current) {
+        if (snapshots == null || faceRecognition == null
+                || !settingsStore.recognitionSettings().personRecognitionEnabled()) {
+            return null;
+        }
+        boolean faceAlreadyDetected = current.stream()
+                .anyMatch(item -> "person".equals(item.get("identityKind")));
+        if (faceAlreadyDetected) {
+            return null;
+        }
+        EventStore.AlarmEvent event = events.find(eventId).orElse(null);
+        if (event == null || event.did() == null || event.did().isBlank()
+                || !isCurrentMotion(eventId, repeat)) {
+            return null;
+        }
+        try {
+            byte[] highRes = snapshots.capture(event.did());
+            if (highRes == null || highRes.length == 0 || !isCurrentMotion(eventId, repeat)) {
+                return null;
+            }
+            List<Map<String, Object>> retried = new ArrayList<>(detectAndRecognize(highRes));
+            if (retried.isEmpty()) {
+                mergeFaces(retried, faceRecognition.recognize(highRes), true);
+            }
+            if (retried.isEmpty()) {
+                return null;
+            }
+            boolean faceDetected = retried.stream()
+                    .anyMatch(item -> "person".equals(item.get("identityKind")));
+            return faceDetected ? new HighResolutionResult(highRes, retried) : null;
+        } catch (Throwable error) {
+            log.debug("高分辨率人脸识别重试跳过 eventId={}：{}", eventId, error.toString());
+            return null;
+        }
+    }
+
+    private record HighResolutionResult(byte[] jpeg, List<Map<String, Object>> detections) {
     }
 
     /** 在粗检测结果上叠加人脸/家猫身份（遵守识别子开关；模型缺失时跳过）。 */
