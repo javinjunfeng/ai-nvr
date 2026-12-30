@@ -3,6 +3,7 @@ package com.ainvr.web.service;
 import com.ainvr.store.DataDir;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,6 +14,7 @@ import java.util.Comparator;
 import java.util.List;
 
 /** 独立音频事件存储，避免改变既有 AlarmEvent 的 JSON 兼容格式。 */
+@Component
 public final class AudioEventStore {
     public record AudioEvent(long id, String did, String type, long startAt, long endAt,
                              double score, String modelVersion, int windowCount,
