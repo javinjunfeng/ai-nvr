@@ -444,6 +444,15 @@ button.net.sleep:hover { filter: brightness(1.15); }
 .video-wrap .stage-canvas[hidden] { display: none; }
 .video-loading { position: absolute; color: #cbd5e1; font-size: 14px; text-align: center; padding: 0 20px; }
 .video-hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: #fde68a; background: rgba(2,6,23,.82); padding: 24px; font-size: 14px; line-height: 1.7; }
+.caption-overlay { position: absolute; z-index: 6; left: 6%; right: 6%; bottom: 7%; display: flex; justify-content: center; pointer-events: none; }
+.caption-overlay[hidden] { display: none; }
+.caption-overlay .caption-text { max-width: 90%; padding: 7px 14px; border-radius: 8px; color: #fff; background: rgba(0,0,0,.72); text-align: center; font-size: clamp(13px, 2vw, 20px); line-height: 1.45; text-shadow: 0 1px 2px #000; }
+.caption-overlay .caption-text.interim { opacity: .72; }
+.audio-status { color: var(--muted); font-size: 12px; margin-left: auto; }
+.audio-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; margin: 10px 0; }
+.audio-settings-grid .set-edit { align-items: stretch; flex-direction: column; gap: 4px; }
+.audio-settings-grid input, .audio-settings-grid select { width: 100%; box-sizing: border-box; }
+.audio-controls { gap: 14px; }
 
 /* ============ toast / 页脚 ============ */
 .toast { position: fixed; left: 50%; bottom: calc(32px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: 8px; align-items: center; }

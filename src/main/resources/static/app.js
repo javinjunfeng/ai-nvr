@@ -17,6 +17,9 @@
         boardEditId: null,
         hls: null,
         previewDid: null,
+        audioWsDid: null,
+        audioWsRetry: null,
+        audioWs: null,
         pollTimer: null,
         // v1.2.7：首页概览 30 秒刷新
         dashTimer: null,
@@ -67,6 +70,7 @@
             mms: false, // v2.3.1 第二十七轮：当前段走 MMS 渐进回放（预载/提前交接不适用）
             canvas: null, // v2.3.1 第四十二轮：当前段走 WebCodecs+canvas 直解会话（单会话槽）
             motionMs: [],
+            captionCues: [], captionCueIndex: -1,
             liveTimer: null, liveBusy: false,
             loop: 'off', // v2.1.0 循环播放：off | seg（单段）| day（当天）
             // v2.2.5 双 video 无缝接续：A(pbVideo)/B(pbVideoB) 叠放交替，activeB 标记当前活动元素
@@ -2417,6 +2421,7 @@
             $('setShareHint').textContent = '默认值：事件 ' + sh.defaultEventDurationSec + 's、心跳 '
                 + sh.defaultSseHeartbeatSec + 's、兜底重载 ' + sh.defaultPageReloadSec + 's、轮询 '
                 + sh.defaultConfigPollSec + 's。';
+            loadAudioSettings();
             // 按设备取流清晰度 / 云台控制
             renderQualitySettings(s.quality);
             // 开放接口 API 密钥状态（独立接口，失败不阻塞其余设置项）
@@ -2433,6 +2438,49 @@
         } catch (e) {
             if (e.status === 401) return; // 门禁失效由全局逻辑切回解锁页
             toast('加载设置失败：' + e.message, 'err');
+        }
+    }
+
+    async function loadAudioSettings() {
+        try {
+            var a = await api('api/audio/config');
+            $('setAudioEnabled').checked = !!a.enabled;
+            $('setBabyCryEnabled').checked = a.babyCryEnabled !== false;
+            $('setCatMeowEnabled').checked = a.catMeowEnabled !== false;
+            $('setAsrEnabled').checked = !!a.asrEnabled;
+            $('setAudioThreshold').value = a.threshold == null ? 0.75 : a.threshold;
+            $('setAudioCooldown').value = a.cooldownSec == null ? 45 : a.cooldownSec;
+            $('setAudioLanguage').value = a.language || 'auto';
+            $('setAudioThreads').value = a.cpuThreads == null ? 1 : a.cpuThreads;
+            $('setAudioModelPath').value = a.modelPath || '';
+            $('setAudioRetention').value = a.retentionDays == null ? 30 : a.retentionDays;
+            $('setAudioHint').textContent = a.status || (a.enabled ? '音频分析已启用' : '音频分析未启用');
+        } catch (e) {
+            if ($('setAudioHint')) $('setAudioHint').textContent = '读取音频设置失败：' + e.message;
+        }
+    }
+
+    async function saveAudioSettings() {
+        var body = {
+            enabled: $('setAudioEnabled').checked,
+            babyCryEnabled: $('setBabyCryEnabled').checked,
+            catMeowEnabled: $('setCatMeowEnabled').checked,
+            asrEnabled: $('setAsrEnabled').checked,
+            threshold: Number($('setAudioThreshold').value),
+            cooldownSec: Number($('setAudioCooldown').value),
+            language: $('setAudioLanguage').value,
+            cpuThreads: Number($('setAudioThreads').value),
+            modelPath: $('setAudioModelPath').value.trim(),
+            retentionDays: Number($('setAudioRetention').value)
+        };
+        try {
+            var a = await api('api/audio/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            $('setAudioState').textContent = '已保存';
+            $('setAudioHint').textContent = a.status || (a.enabled ? '音频分析已启用' : '音频分析未启用');
+            toast('音频与字幕设置已保存', 'ok');
+        } catch (e) {
+            $('setAudioState').textContent = '保存失败';
+            toast('保存音频设置失败：' + e.message, 'err');
         }
     }
 
@@ -4162,6 +4210,89 @@
         return params.length ? u + '?' + params.join('&') : u;
     }
 
+    function clearCaption(id) {
+        var el = $(id);
+        if (!el) return;
+        if (el._captionTimer) { clearTimeout(el._captionTimer); el._captionTimer = null; }
+        el.hidden = true;
+        el.textContent = '';
+    }
+
+    function showCaption(id, text, interim, duration) {
+        var el = $(id);
+        if (!el || !text) return;
+        if (el._captionTimer) clearTimeout(el._captionTimer);
+        el.innerHTML = '<span class="caption-text' + (interim ? ' interim' : '') + '"></span>';
+        el.firstChild.textContent = text;
+        el.hidden = false;
+        el._captionTimer = setTimeout(function () { el.hidden = true; }, duration || (interim ? 3500 : 7000));
+    }
+
+    function publishCaption(detail) {
+        if (!detail || !detail.text) return;
+        if (detail.did && state.previewDid && String(detail.did) !== String(state.previewDid)) return;
+        showCaption('previewCaptionOverlay', detail.text, detail.final === false);
+        var status = $('previewAudioStatus');
+        if (status && detail.eventType) {
+            status.textContent = detail.eventType === 'baby_cry' ? '检测到宝宝哭声' :
+                detail.eventType === 'cat_meow' ? '检测到猫叫声' : '音频事件';
+        }
+    }
+    window.addEventListener('ainvr-audio-caption', function (event) { publishCaption(event.detail); });
+
+    function audioWsUrl(did) {
+        var base = location.pathname.replace(/[^/]*$/, '');
+        var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+        var url = proto + location.host + base + 'ws/audio/' + encodeURIComponent(did);
+        var token = getToken();
+        return token ? url + '?__ainvr_t=' + encodeURIComponent(token) : url;
+    }
+
+    function stopAudioCaptionStream() {
+        if (state.audioWsRetry) { clearTimeout(state.audioWsRetry); state.audioWsRetry = null; }
+        var ws = state.audioWs;
+        state.audioWs = null;
+        state.audioWsDid = null;
+        if (ws) {
+            ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+            try { ws.close(); } catch (e) { /* 忽略 */ }
+        }
+    }
+
+    function startAudioCaptionStream(did) {
+        stopAudioCaptionStream();
+        if (!did || !$('previewModal') || $('previewModal').hidden) return;
+        state.audioWsDid = String(did);
+        var connect = function () {
+            if (state.audioWsDid !== String(did) || $('previewModal').hidden) return;
+            var ws;
+            try { ws = new WebSocket(audioWsUrl(did)); } catch (e) { return; }
+            state.audioWs = ws;
+            ws.onopen = function () {
+                if ($('previewAudioStatus')) $('previewAudioStatus').textContent = '音频分析连接中';
+            };
+            ws.onmessage = function (event) {
+                var payload;
+                try { payload = JSON.parse(event.data); } catch (e) { return; }
+                if (payload && payload.data && typeof payload.data === 'object') payload = payload.data;
+                if (!payload || (payload.did && String(payload.did) !== String(did))) return;
+                window.dispatchEvent(new CustomEvent('ainvr-audio-caption', { detail: payload }));
+            };
+            ws.onerror = function () {
+                if ($('previewAudioStatus')) $('previewAudioStatus').textContent = '音频分析连接异常';
+            };
+            ws.onclose = function () {
+                if (state.audioWs !== ws) return;
+                state.audioWs = null;
+                if (state.audioWsDid === String(did) && !$('previewModal').hidden) {
+                    if ($('previewAudioStatus')) $('previewAudioStatus').textContent = '音频分析重连中';
+                    state.audioWsRetry = setTimeout(connect, 3000);
+                }
+            };
+        };
+        connect();
+    }
+
     function mountPreviewMms(video, did) {
         var MMS = window.ManagedMediaSource;
         if (!MMS || !MMS.isTypeSupported) { return false; }
@@ -5011,8 +5142,10 @@
      */
     function applyPreviewPlayback(did, url, firstFrameWatchdogMs) {
         previewAi.reset();
+        startAudioCaptionStream(did);
         stopPreviewWatchdog();
         stopCompatMode();
+        clearCaption('previewCaptionOverlay');
         stopLiveRoll(); // v2.3.1 第二十五轮：切兼容画面/换设备时停掉旧滚动会话
         stopLiveCanvas(); // v2.3.1 第四十二轮：canvas 直播会话与上述路径互斥，重建时一并清理
         if (state.previewWatch) { clearTimeout(state.previewWatch); state.previewWatch = null; }
@@ -5130,6 +5263,7 @@
     }
     function stopPreviewOnly() {
         previewAi.stop();
+        stopAudioCaptionStream();
         cancelPtzCompat();
         state.previewDid = null;
         state.forceCompat = false;
@@ -5153,6 +5287,7 @@
         }
         $('previewHint').hidden = true;
         $('previewLoading').hidden = true;
+        if ($('previewAudioStatus')) $('previewAudioStatus').textContent = '音频识别未启用';
     }
     function closePreview() {
         // 双击 / 触摸+click 重复触发守卫：避免二次 leaveOverlayHistory 退掉首页历史条目
@@ -6944,6 +7079,7 @@
         v.play().catch(function () {});
     }
     function stopPlayerOnly() {
+        clearCaption('playerCaptionOverlay');
         $('playerModal').hidden = true;
         stopVodMms(); // v2.3.1 第二十七轮：弹层若为 MMS 渐进回放，先停会话
         stopVodCanvas(); // 第四十二轮：弹层若为 canvas 直解回放，先停会话并恢复 video 显示
@@ -7107,6 +7243,8 @@
         if (!pb.did) { $('tlBlocks').innerHTML = '<div class="tl-no">请先选择摄像头</div>'; return; }
         pb.dayStart = new Date(pb.dateStr + 'T00:00:00').getTime();
         pb.idx = -1; pb.curStart = 0;
+        pb.captionCues = []; pb.captionCueIndex = -1;
+        clearCaption('pbCaptionOverlay');
         stopVodMms(); // 换摄像头/日期：停掉 MMS 渐进回放会话
         stopVodCanvas(); // 第四十二轮：停掉 canvas 直解回放会话
         pb.mms = false;
@@ -7117,6 +7255,7 @@
             var data = await api('api/timeline/' + encodeURIComponent(pb.did) + '?date=' + encodeURIComponent(pb.dateStr));
             pb.segs = data.segments || [];
         } catch (e) { pb.segs = []; toast(e.message, 'err'); }
+        loadPlaybackCaptions(pb.did, pb.dayStart, pb.dayStart + 86400000);
         // v1.2.21 变动时段高亮：拉当天该摄像头的画面变动事件时刻（失败不阻塞时间轴）
         pb.motionMs = [];
         try {
@@ -7145,6 +7284,40 @@
             } else {
                 loadSeg(0, 0);
             }
+        }
+    }
+
+    async function loadPlaybackCaptions(did, fromMs, toMs) {
+        try {
+            var data = await api('api/audio/captions?did=' + encodeURIComponent(did)
+                + '&fromMs=' + encodeURIComponent(fromMs) + '&toMs=' + encodeURIComponent(toMs) + '&limit=5000');
+            if (state.pb.did !== did || state.pb.dayStart !== fromMs) return;
+            state.pb.captionCues = (data.items || []).map(function (cue) {
+                return { startAt: Number(cue.startAt || cue.startMs || 0), endAt: Number(cue.endAt || cue.endMs || 0), text: cue.text || '', final: cue.final !== false };
+            }).filter(function (cue) { return cue.startAt > 0 && cue.endAt >= cue.startAt && cue.text; });
+            state.pb.captionCueIndex = -1;
+            updatePlaybackCaption();
+        } catch (e) {
+            state.pb.captionCues = [];
+            clearCaption('pbCaptionOverlay');
+        }
+    }
+
+    function updatePlaybackCaption() {
+        var pb = state.pb;
+        if (!pb || pb.idx < 0 || !pb.segs[pb.idx]) { clearCaption('pbCaptionOverlay'); return; }
+        var now = pb.curStart + pbCurTime() * 1000;
+        var cue = null;
+        for (var i = 0; i < pb.captionCues.length; i++) {
+            var item = pb.captionCues[i];
+            if (now >= item.startAt && now <= item.endAt) { cue = item; break; }
+            if (item.startAt > now) break;
+        }
+        if (!cue) { clearCaption('pbCaptionOverlay'); return; }
+        var idx = pb.captionCues.indexOf(cue);
+        if (idx !== pb.captionCueIndex) {
+            pb.captionCueIndex = idx;
+            showCaption('pbCaptionOverlay', cue.text, !cue.final, Math.max(1000, cue.endAt - now));
         }
     }
 
@@ -7397,7 +7570,7 @@
                 offsetSec: pb.pendingOffset || 0,
                 rate: parseFloat($('pbSpeed').value) || 1,
                 onFirstFrame: function () { pbCanvasShow(true); },
-                onTime: function () { updateMeta(); },
+                onTime: function () { updateMeta(); updatePlaybackCaption(); },
                 onEnded: function () { pbNextSeg(); },
                 onError: function (msg) { pbCanvasFail(msg, vodUrl); }
             });
@@ -8068,6 +8241,7 @@
         $('btnSaveWater').addEventListener('click', saveWater);
         $('btnSaveHls').addEventListener('click', saveHls);
         $('btnSaveShare').addEventListener('click', saveShare);
+        if ($('btnSaveAudio')) $('btnSaveAudio').addEventListener('click', saveAudioSettings);
         $('btnSavePw').addEventListener('click', changeAccessPassword);
         $('btnSaveAi').addEventListener('click', saveAi);
         if ($('btnSaveFaceRec')) $('btnSaveFaceRec').addEventListener('click', saveFaceRecSettings);
@@ -8456,7 +8630,7 @@
                 el.addEventListener('timeupdate', function () {
                     maybeSwapEarly(); // v2.3.1 剩余 <0.4s 且下一段就绪：不等 ended 提前交接
                     maybePreloadNext(); // v2.2.5 剩余 <8 秒时把下一段预载进待命元素
-                    updateCursor(); updateMeta(); autoFollow();
+                    updateCursor(); updateMeta(); updatePlaybackCaption(); autoFollow();
                 });
                 el.addEventListener('ended', pbNextSeg);
                 // v2.3.1 原生 controls 已移除：播放/暂停状态同步到自定义控制按钮

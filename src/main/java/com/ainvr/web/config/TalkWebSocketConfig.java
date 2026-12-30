@@ -4,6 +4,7 @@ import com.ainvr.web.api.AccessController;
 import com.ainvr.web.config.TokenSessionFilter;
 import com.ainvr.web.service.LiveWebSocketHandler;
 import com.ainvr.web.service.TalkWebSocketHandler;
+import com.ainvr.web.service.AudioCaptionWebSocketHandler;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
@@ -34,10 +35,13 @@ public class TalkWebSocketConfig implements WebSocketConfigurer {
 
     private final TalkWebSocketHandler talkHandler;
     private final LiveWebSocketHandler liveHandler;
+    private final AudioCaptionWebSocketHandler audioCaptionHandler;
 
-    public TalkWebSocketConfig(TalkWebSocketHandler talkHandler, LiveWebSocketHandler liveHandler) {
+    public TalkWebSocketConfig(TalkWebSocketHandler talkHandler, LiveWebSocketHandler liveHandler,
+                               AudioCaptionWebSocketHandler audioCaptionHandler) {
         this.talkHandler = talkHandler;
         this.liveHandler = liveHandler;
+        this.audioCaptionHandler = audioCaptionHandler;
     }
 
     @Override
@@ -46,6 +50,9 @@ public class TalkWebSocketConfig implements WebSocketConfigurer {
                 .addInterceptors(new GateHandshakeInterceptor())
                 .setAllowedOriginPatterns("*");
         registry.addHandler(liveHandler, "/ws/live/*")
+                .addInterceptors(new GateHandshakeInterceptor())
+                .setAllowedOriginPatterns("*");
+        registry.addHandler(audioCaptionHandler, "/ws/audio/*")
                 .addInterceptors(new GateHandshakeInterceptor())
                 .setAllowedOriginPatterns("*");
     }

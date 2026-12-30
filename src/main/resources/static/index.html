@@ -263,6 +263,7 @@
                 <video id="pbVideoB" class="pb-off" muted preload="auto" playsinline webkit-playsinline x5-playsinline x5-video-player-type="h5"></video>
                 <!-- v2.3.1 第四十二轮：WebCodecs+canvas 直解回放（App 宿主 video 播放必被系统全屏接管） -->
                 <canvas id="pbCanvas" class="stage-canvas" hidden></canvas>
+                <div id="pbCaptionOverlay" class="caption-overlay" aria-live="polite" hidden></div>
                 <div id="pbEmpty" class="pb-empty">选择摄像头与日期，点击下方时间轴上的蓝色录像区段即可回放；分段会自动无缝连续播放。</div>
             </div>
             <div class="pb-meta">
@@ -323,6 +324,7 @@
                     <button class="settings-nav-item" data-sgroup="notify" type="button">通知推送</button>
                     <button class="settings-nav-item" data-sgroup="stream" type="button">实时画面</button>
                     <button class="settings-nav-item" data-sgroup="ai" type="button">AI 检测</button>
+                    <button class="settings-nav-item" data-sgroup="audio" type="button">音频与字幕</button>
                     <button class="settings-nav-item" data-sgroup="share" type="button">共享看板</button>
                     <button class="settings-nav-item" data-sgroup="ha" type="button">智能联动</button>
                     <button class="settings-nav-item" data-sgroup="security" type="button">安全与系统</button>
@@ -721,6 +723,26 @@
                     </div>
                     <p class="muted small" id="setShareHint"></p>
                 </div>
+                <div class="set-card set-card-wide" data-sgroup="audio">
+                    <h3>音频识别与字幕</h3>
+                    <p class="muted small">音频分析在本机独立处理，不会改变 HLS 或录像。启用后识别宝宝哭声、猫叫声，并可将人声转为实时字幕。模型缺失或推理失败时不会影响视频播放。</p>
+                    <div class="set-edit audio-controls">
+                        <label class="ev-switch inline"><input type="checkbox" id="setAudioEnabled"> 启用音频分析</label>
+                        <label class="ev-switch inline"><input type="checkbox" id="setBabyCryEnabled"> 宝宝哭声</label>
+                        <label class="ev-switch inline"><input type="checkbox" id="setCatMeowEnabled"> 猫叫声</label>
+                        <label class="ev-switch inline"><input type="checkbox" id="setAsrEnabled"> 语音识别与字幕</label>
+                    </div>
+                    <div class="audio-settings-grid">
+                        <div class="set-edit"><label for="setAudioThreshold">声音置信度阈值</label><input type="number" id="setAudioThreshold" min="0.50" max="0.99" step="0.01"></div>
+                        <div class="set-edit"><label for="setAudioCooldown">同类事件冷却（秒）</label><input type="number" id="setAudioCooldown" min="10" max="3600" step="1"></div>
+                        <div class="set-edit"><label for="setAudioLanguage">字幕语言</label><select id="setAudioLanguage"><option value="auto">自动检测</option><option value="zh">中文</option><option value="en">英文</option><option value="zh,en">中英双语</option></select></div>
+                        <div class="set-edit"><label for="setAudioThreads">CPU 并发数</label><input type="number" id="setAudioThreads" min="1" max="32" step="1"></div>
+                    </div>
+                    <div class="set-edit"><label for="setAudioModelPath">本地模型路径</label><input type="text" id="setAudioModelPath" placeholder="留空使用默认模型目录"></div>
+                    <div class="set-edit"><label for="setAudioRetention">音频事件与字幕保留天数</label><input type="number" id="setAudioRetention" min="0" max="3650" step="1"><span class="muted small">0 表示永久保存</span></div>
+                    <div class="set-actions"><button class="btn primary" id="btnSaveAudio" type="button">保存音频设置</button><span id="setAudioState" class="muted small" role="status"></span></div>
+                    <p class="muted small" id="setAudioHint" role="status"></p>
+                </div>
                     <div class="set-card set-card-wide" id="aiCard" data-sgroup="ai">
                     <h3>本地 AI 检测</h3>
                     <p class="muted small">对运动侦测的事件快照做本地推理（SSD-MobileNetV1，完全离线），自动把事件细化为 AI 人形 / 车辆 / 宠物检测，事件页可按类型筛选。推理在后台单核排队执行，不影响录像。<br>
@@ -1008,6 +1030,7 @@
             <div class="video-shield" id="videoShield" aria-hidden="true"></div>
             <div id="previewHint" class="video-hint" hidden></div>
             <div class="video-loading" id="previewLoading">正在连接摄像头，首次取流约需数秒…</div>
+            <div id="previewCaptionOverlay" class="caption-overlay" aria-live="polite" hidden></div>
             <!-- v2.3.1 全屏悬浮控制：云台 + 喊话叠在画面上，全屏/半屏不用反复横跳 -->
             <div class="fs-overlay" id="fsOverlay" hidden>
                 <div class="fs-ptz" id="fsPtz">
@@ -1027,6 +1050,7 @@
             <label class="ev-switch"><input id="previewAiEnabled" type="checkbox"> AI 标注</label>
             <span id="previewAiStatus" role="status">按需识别当前画面</span>
             <button type="button" class="btn tiny" id="previewAiScan">立即识别</button>
+            <span id="previewAudioStatus" class="audio-status" role="status">音频识别未启用</span>
         </div>
         <div class="ptz-console">
             <div class="ptz-pad-wrap">
@@ -1140,6 +1164,7 @@
             <video id="playerVideo" controls playsinline webkit-playsinline x5-playsinline x5-video-player-type="h5"></video>
             <!-- v2.3.1 第四十二轮：WebCodecs+canvas 直解回放（防系统全屏接管） -->
             <canvas id="playerCanvas" class="stage-canvas" hidden></canvas>
+            <div id="playerCaptionOverlay" class="caption-overlay" aria-live="polite" hidden></div>
         </div>
     </div>
 </div>

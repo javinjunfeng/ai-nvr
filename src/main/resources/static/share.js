@@ -19,6 +19,7 @@
     var fullscreenRec = null;
     var fullscreenFirstFrameTimer = null;
     var evtSource = null;
+    var audioSources = new Map();
     var quality = document.getElementById('shareQuality');
 
     function selectedQuality() {
@@ -162,6 +163,7 @@
             boardEl.appendChild(cell);
 
             cell.appendChild(buildBar(s));
+            cell.appendChild(buildCaptionOverlay());
             startPlayer(cell, s);
         });
         boardEl.hidden = false;
@@ -179,6 +181,65 @@
         bar.appendChild(tag);
         bar.appendChild(name);
         return bar;
+    }
+
+    function buildCaptionOverlay() {
+        var overlay = document.createElement('div');
+        overlay.className = 'caption-overlay';
+        overlay.hidden = true;
+        overlay.setAttribute('aria-live', 'polite');
+        return overlay;
+    }
+
+    function captionOverlay(rec) {
+        return rec && rec.cell ? rec.cell.querySelector('.caption-overlay') : null;
+    }
+
+    function showCaption(rec, text, interim) {
+        var overlay = captionOverlay(rec);
+        if (!overlay || !text) return;
+        if (overlay._captionTimer) clearTimeout(overlay._captionTimer);
+        overlay.innerHTML = '';
+        var span = document.createElement('span');
+        span.className = 'caption-text' + (interim ? ' interim' : '');
+        span.textContent = text;
+        overlay.appendChild(span);
+        overlay.hidden = false;
+        overlay._captionTimer = setTimeout(function () { overlay.hidden = true; }, interim ? 3500 : 7000);
+    }
+
+    function startAudioCaption(rec, s) {
+        var url = s && s.audioUrl;
+        if (!url && board && board.audioUrlTemplate && rec.did) {
+            url = board.audioUrlTemplate.replace('{did}', encodeURIComponent(rec.did));
+        }
+        if (!url || !window.EventSource || !rec.did) return;
+        var source;
+        try { source = new EventSource(full(url)); } catch (e) { return; }
+        audioSources.set(rec.slot, source);
+        source.onmessage = function (event) {
+            try {
+                var msg = JSON.parse(event.data || '{}');
+                if (msg.did && String(msg.did) !== String(rec.did)) return;
+                if (msg.text) showCaption(rec, msg.text, msg.final === false);
+                if (msg.eventType === 'baby_cry') showCaption(rec, '检测到宝宝哭声', false);
+                if (msg.eventType === 'cat_meow') showCaption(rec, '检测到猫叫声', false);
+            } catch (e) { /* 忽略坏消息 */ }
+        };
+        source.addEventListener('caption', source.onmessage);
+        source.onerror = function () {
+            if (source.readyState === EventSource.CLOSED) {
+                audioSources.delete(rec.slot);
+            }
+        };
+    }
+
+    function stopAudioCaption(rec) {
+        var source = rec && audioSources.get(rec.slot);
+        if (source) { try { source.close(); } catch (e) {} audioSources.delete(rec.slot); }
+        var overlay = captionOverlay(rec);
+        if (overlay && overlay._captionTimer) clearTimeout(overlay._captionTimer);
+        if (overlay) { overlay.hidden = true; overlay.textContent = ''; }
     }
 
     /* ===================== 网格播放器 ===================== */
@@ -202,6 +263,7 @@
             hlsUrl: s.hlsUrl, frameUrl: s.frameUrl, online: s.online,
             compat: null, empty: false };
         players.set(s.slot, rec);
+        startAudioCaption(rec, s);
 
         if (!s.online) {
             showPlaceholder(cell, '设备离线', 'offline');
@@ -295,6 +357,7 @@
 
     function destroyPlayer(rec) {
         rec.destroyed = true;
+        stopAudioCaption(rec);
         clearTimeout(rec.retryTimer);
         stopWatchdog(rec);
         clearFirstFrame(rec);

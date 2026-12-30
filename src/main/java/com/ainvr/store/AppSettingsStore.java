@@ -75,6 +75,7 @@ public class AppSettingsStore {
     private static final String KEY_NOTIFY = "notify";
     private static final String KEY_CLIP = "clip";
     private static final String KEY_AI_RECOGNITION = "aiRecognition";
+    private static final String KEY_AUDIO = "audio";
     /** v2.1.0 本地 AI 检测（子对象）：{enabled: bool, minScore: double}。 */
     private static final String KEY_AI = "ai";
     private static final String KEY_PRESENCE = "presence";
@@ -714,6 +715,46 @@ public class AppSettingsStore {
             m.put(KEY_AI_RECOGNITION, sub);
         }
         persist(m);
+    }
+
+    /** 读取音频事件与字幕分析设置，默认关闭。 */
+    @SuppressWarnings("unchecked")
+    public synchronized AudioSettings audioSettings() {
+        AudioSettings d = AudioSettings.DEFAULTS;
+        Object value = snapshot().get(KEY_AUDIO);
+        if (!(value instanceof Map<?, ?> raw)) return d;
+        Map<String, Object> m = (Map<String, Object>) raw;
+        return new AudioSettings(
+                bool(m, "enabled", d.enabled()),
+                bool(m, "babyCryEnabled", d.babyCryEnabled()),
+                bool(m, "catMeowEnabled", d.catMeowEnabled()),
+                bool(m, "asrEnabled", d.asrEnabled()),
+                doubleNum(m, "threshold", d.threshold()),
+                intNum(m, "cooldownSec", d.cooldownSec()),
+                intNum(m, "retentionDays", d.retentionDays()),
+                str(m, "language", d.language()),
+                str(m, "modelPath", d.modelPath()),
+                intNum(m, "cpuThreads", d.cpuThreads()));
+    }
+
+    /** 保存音频设置，与默认值相同的字段不落盘。 */
+    public synchronized void saveAudioSettings(AudioSettings settings) {
+        AudioSettings v = settings == null ? AudioSettings.DEFAULTS : settings;
+        AudioSettings d = AudioSettings.DEFAULTS;
+        Map<String, Object> all = all();
+        Map<String, Object> sub = new LinkedHashMap<>();
+        if (v.enabled() != d.enabled()) sub.put("enabled", v.enabled());
+        if (v.babyCryEnabled() != d.babyCryEnabled()) sub.put("babyCryEnabled", v.babyCryEnabled());
+        if (v.catMeowEnabled() != d.catMeowEnabled()) sub.put("catMeowEnabled", v.catMeowEnabled());
+        if (v.asrEnabled() != d.asrEnabled()) sub.put("asrEnabled", v.asrEnabled());
+        if (Double.compare(v.threshold(), d.threshold()) != 0) sub.put("threshold", v.threshold());
+        putIfChanged(sub, "cooldownSec", v.cooldownSec(), d.cooldownSec());
+        putIfChanged(sub, "retentionDays", v.retentionDays(), d.retentionDays());
+        putIfChanged(sub, "language", v.language(), d.language());
+        putIfChanged(sub, "modelPath", v.modelPath(), d.modelPath());
+        putIfChanged(sub, "cpuThreads", v.cpuThreads(), d.cpuThreads());
+        if (sub.isEmpty()) all.remove(KEY_AUDIO); else all.put(KEY_AUDIO, sub);
+        persist(all);
     }
 
     // ===================== 事件独立成片 =====================
