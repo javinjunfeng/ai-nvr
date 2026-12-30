@@ -112,6 +112,7 @@ public class SharePageController {
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("name", b.name);
         resp.put("layout", b.layout);
+        resp.put("quality", b.quality == null ? "auto" : b.quality);
         resp.put("slots", slots);
         resp.put("eventsUrl", "share/" + token + "/events");
         resp.put("serverTime", System.currentTimeMillis());

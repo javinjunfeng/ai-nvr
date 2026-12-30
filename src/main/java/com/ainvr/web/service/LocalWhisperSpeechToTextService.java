@@ -2,6 +2,7 @@ package com.ainvr.web.service;
 
 import com.ainvr.store.AppSettingsStore;
 import com.ainvr.store.AudioSettings;
+import com.ainvr.store.DataDir;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
@@ -29,14 +30,17 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
         AudioSettings cfg = settings.audioSettings();
         Path model;
         try {
-            model = cfg.modelPath().isBlank() ? null : Path.of(cfg.modelPath());
+            model = cfg.modelPath().isBlank()
+                    ? DataDir.get().resolve("models").resolve("ggml-small.bin").toAbsolutePath().normalize()
+                    : Path.of(cfg.modelPath()).toAbsolutePath().normalize();
         } catch (RuntimeException invalidPath) {
             model = null;
         }
         String executable = System.getProperty("ainvr.whisper.cpp", "whisper-cli").trim();
         boolean modelAvailable = model != null && Files.isRegularFile(model) && Files.isReadable(model);
         boolean executableConfigured = !executable.isBlank();
-        boolean ready = cfg.asrEnabled() && modelAvailable && executableConfigured;
+        // 当前仅提供模型和执行器状态，whisper.cpp 进程适配器尚未接入，不能宣称可用。
+        boolean ready = false;
         String reason;
         if (!cfg.asrEnabled()) {
             reason = "disabled";
@@ -49,6 +53,7 @@ public class LocalWhisperSpeechToTextService implements SpeechToTextService {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("enabled", cfg.asrEnabled());
+        // 当前适配器只报告前置条件，尚未在后台执行器中真正完成 whisper.cpp 转写。
         out.put("ready", false);
         out.put("modelAvailable", modelAvailable);
         out.put("executor", executable);

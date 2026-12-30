@@ -44,12 +44,12 @@ public class ShareBoardController {
 
     @PostMapping
     public ShareBoard create(@RequestBody BoardRequest req) {
-        return service.create(req.name(), req.layout(), req.cameras(), req.expireAt());
+        return service.create(req.name(), req.layout(), req.cameras(), req.expireAt(), req.quality());
     }
 
     @PutMapping("/{id}")
     public ShareBoard update(@PathVariable String id, @RequestBody BoardRequest req) {
-        return service.update(id, req.name(), req.layout(), req.cameras(), req.expireAt());
+        return service.update(id, req.name(), req.layout(), req.cameras(), req.expireAt(), req.quality());
     }
 
     @PostMapping("/{id}/enabled")
@@ -74,7 +74,7 @@ public class ShareBoardController {
     }
 
     /** 新建/编辑请求体。 */
-    public record BoardRequest(String name, String layout, List<String> cameras, Long expireAt) {
+    public record BoardRequest(String name, String layout, List<String> cameras, Long expireAt, String quality) {
     }
 
     /** 启停请求体。 */

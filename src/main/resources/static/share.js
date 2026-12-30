@@ -23,7 +23,7 @@
     var quality = document.getElementById('shareQuality');
 
     function selectedQuality() {
-        return board && board.layout === 'single' ? quality.value : 'auto';
+        return quality && quality.value ? quality.value : 'auto';
     }
 
     function changeQuality() {
@@ -31,8 +31,15 @@
         if (quality.value === 'auto') url.searchParams.delete('quality');
         else url.searchParams.set('quality', quality.value);
         try { history.replaceState(history.state, '', url.href); } catch (error) {}
+        var activeEvent = eventState
+            ? { did: eventState.did, expireAt: eventState.expireAt }
+            : null;
+        clearEvent();
         players.forEach(destroyPlayer);
         render(board);
+        if (activeEvent && activeEvent.expireAt > Date.now()) {
+            applySwitch(activeEvent.did, activeEvent.expireAt);
+        }
     }
 
     function full(path) { return ROOT + path; }
@@ -623,7 +630,7 @@
         layer.appendChild(bar);
 
         var frameUrl = findFrameUrl(did);
-        if (wantsCompat() && frameUrl) {
+        if ((selectedQuality() !== 'auto' || wantsCompat()) && frameUrl) {
             video.hidden = true;
             var compat = startCompatImage(layer, frameUrl);
             fullscreenRec = { did: did, video: video, hls: null, wd: null, compat: compat };
@@ -774,12 +781,14 @@
             // 用服务端生效的周期覆盖内置默认（pageReloadSec=0 表示关闭兜底重载）
             if (b.configPollSec > 0) { CONFIG_POLL_SEC = b.configPollSec; }
             PAGE_RELOAD_SEC = b.pageReloadSec > 0 ? b.pageReloadSec : 0;
-            if (b.layout === 'single') {
-                quality.value = new URLSearchParams(location.search).get('quality') || 'auto';
-                if (!quality.value) quality.value = 'auto';
-                quality.onchange = changeQuality;
-                document.getElementById('shareQualityControl').hidden = false;
+            var configuredQuality = b.quality || 'auto';
+            var queryQuality = new URLSearchParams(location.search).get('quality');
+            quality.value = queryQuality || configuredQuality;
+            if (!['auto', 'ultra', 'high', 'standard', 'smooth'].includes(quality.value)) {
+                quality.value = 'auto';
             }
+            quality.onchange = changeQuality;
+            document.getElementById('shareQualityControl').hidden = false;
             render(b);
             connectSSE();
 

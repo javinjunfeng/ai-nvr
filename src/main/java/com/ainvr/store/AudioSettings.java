@@ -14,7 +14,7 @@ public record AudioSettings(
         int cpuThreads) {
 
     public static final AudioSettings DEFAULTS = new AudioSettings(
-            false, true, true, false, 0.75, 45, 30, "auto", "", 1);
+            false, true, true, false, 0.75, 45, 30, "auto", "", 2);
 
     public AudioSettings {
         threshold = clamp(threshold, 0.5, 0.99);

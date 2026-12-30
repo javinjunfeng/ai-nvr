@@ -742,7 +742,9 @@ public class AppSettingsStore {
         AudioSettings v = settings == null ? AudioSettings.DEFAULTS : settings;
         AudioSettings d = AudioSettings.DEFAULTS;
         Map<String, Object> all = all();
-        Map<String, Object> sub = new LinkedHashMap<>();
+        Object existing = all.get(KEY_AUDIO);
+        Map<String, Object> sub = existing instanceof Map<?, ?> raw
+                ? new LinkedHashMap<>((Map<String, Object>) raw) : new LinkedHashMap<>();
         if (v.enabled() != d.enabled()) sub.put("enabled", v.enabled());
         if (v.babyCryEnabled() != d.babyCryEnabled()) sub.put("babyCryEnabled", v.babyCryEnabled());
         if (v.catMeowEnabled() != d.catMeowEnabled()) sub.put("catMeowEnabled", v.catMeowEnabled());
@@ -753,6 +755,46 @@ public class AppSettingsStore {
         putIfChanged(sub, "language", v.language(), d.language());
         putIfChanged(sub, "modelPath", v.modelPath(), d.modelPath());
         putIfChanged(sub, "cpuThreads", v.cpuThreads(), d.cpuThreads());
+        if (sub.isEmpty()) all.remove(KEY_AUDIO); else all.put(KEY_AUDIO, sub);
+        persist(all);
+    }
+
+    /** 音频分类模型自定义下载地址，空值恢复默认地址。 */
+    public String audioClassifierModelUrl() {
+        return audioModelUrl("classifierModelUrl");
+    }
+
+    /** whisper.cpp 模型自定义下载地址，空值恢复默认地址。 */
+    public String audioAsrModelUrl() {
+        return audioModelUrl("asrModelUrl");
+    }
+
+    public synchronized void saveAudioClassifierModelUrl(String url) {
+        saveAudioModelUrl("classifierModelUrl", url);
+    }
+
+    public synchronized void saveAudioAsrModelUrl(String url) {
+        saveAudioModelUrl("asrModelUrl", url);
+    }
+
+    @SuppressWarnings("unchecked")
+    private String audioModelUrl(String key) {
+        Object value = snapshot().get(KEY_AUDIO);
+        if (!(value instanceof Map<?, ?> raw)) return null;
+        Object url = raw.get(key);
+        if (url == null) return null;
+        String text = String.valueOf(url).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    @SuppressWarnings("unchecked")
+    private synchronized void saveAudioModelUrl(String key, String url) {
+        Map<String, Object> all = all();
+        Object value = all.get(KEY_AUDIO);
+        Map<String, Object> sub = value instanceof Map<?, ?> raw
+                ? new LinkedHashMap<>((Map<String, Object>) raw) : new LinkedHashMap<>();
+        if (url == null || url.trim().isEmpty()) sub.remove(key);
+        else sub.put(key, url.trim());
         if (sub.isEmpty()) all.remove(KEY_AUDIO); else all.put(KEY_AUDIO, sub);
         persist(all);
     }

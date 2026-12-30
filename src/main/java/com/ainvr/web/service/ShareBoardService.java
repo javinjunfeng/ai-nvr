@@ -48,6 +48,11 @@ public class ShareBoardService {
 
     /** 新建看板：服务端生成 id、shareToken、webhookSecret。 */
     public ShareBoard create(String name, String layout, List<String> cameras, Long expireAt) {
+        return create(name, layout, cameras, expireAt, "auto");
+    }
+
+    /** 新建看板，并设置共享页默认兼容画面分辨率。 */
+    public ShareBoard create(String name, String layout, List<String> cameras, Long expireAt, String quality) {
         String cleanName = validateName(name);
         validateLayout(layout);
         validateCameras(layout, cameras);
@@ -58,6 +63,7 @@ public class ShareBoardService {
         b.name = cleanName;
         b.layout = layout;
         b.cameras = normalizeCameras(cameras);
+        b.quality = normalizeQuality(quality);
         b.shareToken = store.newSecret();
         b.webhookSecret = store.newSecret();
         b.expireAt = normalizeExpire(expireAt);
@@ -71,12 +77,23 @@ public class ShareBoardService {
 
     /** 更新名称/布局/摄像头/过期时间；保留原 token、secret 与启用状态。 */
     public ShareBoard update(String id, String name, String layout, List<String> cameras, Long expireAt) {
+        ShareBoard existing = get(id);
+        return update(id, name, layout, cameras, expireAt,
+                existing.quality == null ? "auto" : existing.quality);
+    }
+
+    /** 更新看板并设置共享页默认兼容画面分辨率。 */
+    public ShareBoard update(String id, String name, String layout, List<String> cameras,
+                             Long expireAt, String quality) {
         ShareBoard b = get(id);
         b.name = validateName(name);
         validateLayout(layout);
         validateCameras(layout, cameras);
         b.layout = layout;
         b.cameras = normalizeCameras(cameras);
+        b.quality = quality == null || quality.isBlank()
+                ? (b.quality == null ? "auto" : b.quality)
+                : normalizeQuality(quality);
         b.expireAt = normalizeExpire(expireAt);
         b.updatedAt = System.currentTimeMillis();
         store.save(b);
@@ -195,6 +212,18 @@ public class ShareBoardService {
             throw ApiException.badRequest("过期时间不能早于当前时间");
         }
         return expireAt;
+    }
+
+    /** 兼容画面分辨率档位，auto 保持 HLS 优先。 */
+    public static String normalizeQuality(String quality) {
+        if (quality == null || quality.isBlank()) {
+            return "auto";
+        }
+        String value = quality.trim().toLowerCase();
+        return switch (value) {
+            case "auto", "ultra", "high", "standard", "smooth" -> value;
+            default -> throw ApiException.badRequest("看板画质仅支持 auto、ultra、high、standard、smooth");
+        };
     }
 
     /** 布局类型 → 槽位数；非法布局返回 empty。 */

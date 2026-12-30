@@ -17,7 +17,7 @@
 
 <!-- 大屏网格容器 -->
 <div id="board" class="board" hidden></div>
-<label id="shareQualityControl" hidden>画质
+<label id="shareQualityControl" hidden>兼容画面分辨率
     <select id="shareQuality" aria-label="播放画质">
         <option value="auto">自动</option>
         <option value="ultra">超清 · 3840 宽</option>
@@ -32,19 +32,29 @@
 <div id="notice" class="notice" hidden></div>
 
 <script>
-/* 引导脚本：从当前 URL 解析站点根（兼容 fnOS 网关前缀）与共享令牌，再动态加载资源 */
+/* 引导脚本：从当前 URL 解析应用根与共享令牌，再动态加载资源。 */
 (function () {
-    var m = location.pathname.match(/^(.*?)\/share\/([^/]+)\/?$/);
-    if (!m) {
+    function parseShareLocation() {
+        var pathname = (location.pathname || '/').split(/[?#]/, 1)[0] || '/';
+        var marker = pathname.lastIndexOf('/share/');
+        if (marker < 0) return null;
+        var root = pathname.substring(0, marker + 1) || '/';
+        var tail = pathname.substring(marker + '/share/'.length).replace(/\/+$/, '');
+        if (!tail || tail.indexOf('/') >= 0) return null;
+        return { root: root, token: tail };
+    }
+
+    var parsed = parseShareLocation();
+    if (!parsed) {
         document.getElementById('boot').textContent = '无效的共享地址';
         return;
     }
-    var root = m[1] ? m[1] + '/' : '/';
-    window.__SHARE = { root: root, token: m[2] };
+    var root = parsed.root;
+    window.__SHARE = parsed;
 
     var link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = root + 'share.css?v=28';
+    link.href = root + 'share.css?v=30';
     document.head.appendChild(link);
 
     function load(src) {
@@ -60,7 +70,7 @@
     load('vendor/hls.min.js').then(function () {
         return load('watchdog.js?v=27');
     }).then(function () {
-        return load('share.js?v=28');
+        return load('share.js?v=30');
     }).catch(function () {
         document.getElementById('boot').textContent = '资源加载失败，将自动重试…';
         setTimeout(function () { location.reload(); }, 5000);

@@ -31,6 +31,8 @@ public class ShareBoard {
     public String layout;
     /** 有序 did 列表，长度须与布局槽位数一致且不重复。 */
     public List<String> cameras;
+    /** 共享页默认兼容画面分辨率，auto 表示优先使用 HLS。 */
+    public String quality = "auto";
     /** 共享令牌（256 bit 随机 base64url），出现在共享 URL 路径中。 */
     public String shareToken;
     /** Webhook 密钥（256 bit 随机 base64url），请求头 X-Share-Secret 携带。 */

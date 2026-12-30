@@ -739,6 +739,11 @@
                         <div class="set-edit"><label for="setAudioThreads">CPU 并发数</label><input type="number" id="setAudioThreads" min="1" max="32" step="1"></div>
                     </div>
                     <div class="set-edit"><label for="setAudioModelPath">本地模型路径</label><input type="text" id="setAudioModelPath" placeholder="留空使用默认模型目录"></div>
+                    <div class="set-edit audio-model-row"><label for="setAudioClassifierUrl">声音分类模型下载地址</label><input type="text" id="setAudioClassifierUrl" placeholder="留空使用推荐地址"><button class="btn" id="btnAudioClassifierDownload" type="button">下载分类模型</button></div>
+                    <p class="muted small" id="setAudioClassifierState"></p>
+                    <div class="set-edit audio-model-row"><label for="setAudioAsrUrl">Whisper ASR 模型下载地址</label><input type="text" id="setAudioAsrUrl" placeholder="留空使用推荐地址"><button class="btn" id="btnAudioAsrDownload" type="button">下载 ASR 模型</button></div>
+                    <p class="muted small" id="setAudioAsrState"></p>
+                    <p class="muted small">推荐参数：分类模型 1.5 秒窗口、0.75 秒步进、阈值 0.75，连续 3 个窗口至少 2 个确认，冷却 45 秒。ASR 推荐 whisper.cpp small、自动语言、CPU 线程 2、静音 500 毫秒结束分段。</p>
                     <div class="set-edit"><label for="setAudioRetention">音频事件与字幕保留天数</label><input type="number" id="setAudioRetention" min="0" max="3650" step="1"><span class="muted small">0 表示永久保存</span></div>
                     <div class="set-actions"><button class="btn primary" id="btnSaveAudio" type="button">保存音频设置</button><span id="setAudioState" class="muted small" role="status"></span></div>
                     <p class="muted small" id="setAudioHint" role="status"></p>
@@ -1265,6 +1270,16 @@
             <label>摄像头分配（按槽位顺序，6 宫格第 1 路为大格主画面）</label>
             <div class="board-slots" id="boardSlots"></div>
 
+            <label for="boardQuality">共享页默认分辨率</label>
+            <select id="boardQuality" class="select">
+                <option value="auto">自动（优先 HLS）</option>
+                <option value="ultra">超清 · 3840 宽</option>
+                <option value="high">高清 · 1920 宽</option>
+                <option value="standard">标准 · 1280 宽</option>
+                <option value="smooth">省流 · 640 宽</option>
+            </select>
+            <p class="muted small">选择具体分辨率时，共享页使用兼容画面帧。自动模式优先使用 HLS 码流。</p>
+
             <label>过期时间（留空表示永久有效）</label>
             <input type="datetime-local" id="boardExpire">
 
@@ -1403,6 +1418,6 @@
 <script src="presence.js?v=126"></script>
 <script src="annotations.js?v=128"></script>
 <script src="identity-test.js?v=128"></script>
-<script src="app.js?v=129"></script>
+<script src="app.js?v=130"></script>
 </body>
 </html>

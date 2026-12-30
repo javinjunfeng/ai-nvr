@@ -1378,14 +1378,46 @@
         grid9: { label: '9 宫格', slots: 9 }
     };
 
-    /** 基于 <base> 解析共享链接完整 URL（兼容 fnOS 网关前缀）。 */
-    function boardShareUrl(token) {
-        return new URL('share/' + token, document.baseURI).href;
+    /** 从当前页面路径推导应用根，避免无尾斜杠时 <base href="./"> 丢失网关前缀。 */
+    function appRootPath() {
+        var path = (window.location && window.location.pathname) || '/';
+        path = path.split(/[?#]/, 1)[0] || '/';
+        var shareMatch = path.match(/^(.*\/)?share\/[^/]+\/?$/);
+        if (shareMatch) {
+            return (shareMatch[1] || '/')
+                .replace(/\/+$/, '/') || '/';
+        }
+        if (path.endsWith('/')) {
+            return path;
+        }
+        var slash = path.lastIndexOf('/');
+        var last = path.substring(slash + 1);
+        if (last.indexOf('.') >= 0) {
+            return path.substring(0, slash + 1) || '/';
+        }
+        return path + '/';
     }
 
-    /** 基于 <base> 解析 Webhook 完整地址。 */
+    /** 把应用内相对路径拼到当前应用根，兼容直连、fnOS 网关和 file:// 调试页面。 */
+    function appUrl(path) {
+        var value = path == null ? '' : String(path);
+        var relative = value.replace(/^\/+/, '');
+        try {
+            var base = new URL(appRootPath(), window.location.href);
+            return new URL(relative, base).href;
+        } catch (e) {
+            return relative;
+        }
+    }
+
+    /** 生成共享链接时不再依赖 document.baseURI，避免管理页无尾斜杠丢失网关前缀。 */
+    function boardShareUrl(token) {
+        return appUrl('share/' + encodeURIComponent(token));
+    }
+
+    /** 生成 Webhook 完整地址。 */
     function webhookUrl() {
-        return new URL('share-event', document.baseURI).href;
+        return appUrl('share-event');
     }
 
     function layoutLabel(layout) {
@@ -1470,6 +1502,7 @@
             r.checked = r.value === layout;
         });
         renderBoardSlots(layout, b ? b.cameras : null);
+        $('boardQuality').value = b && b.quality ? b.quality : 'auto';
         $('boardExpire').value = (b && b.expireAt) ? toLocalInput(b.expireAt) : '';
         hideBoardError();
         $('boardModal').hidden = false;
@@ -1520,7 +1553,8 @@
         var expireAt = expireVal ? new Date(expireVal).getTime() : null;
 
         if (!name.trim()) { showBoardError('看板名称不能为空'); return; }
-        var payload = { name: name.trim(), layout: layout, cameras: dids, expireAt: expireAt };
+        var payload = { name: name.trim(), layout: layout, cameras: dids, expireAt: expireAt,
+            quality: $('boardQuality').value || 'auto' };
         try {
             var path = state.boardEditId ? ('api/boards/' + encodeURIComponent(state.boardEditId)) : 'api/boards';
             await api(path, {
@@ -2441,6 +2475,8 @@
         }
     }
 
+    var audioModelPollTimer = null;
+
     async function loadAudioSettings() {
         try {
             var a = await api('api/audio/config');
@@ -2451,12 +2487,59 @@
             $('setAudioThreshold').value = a.threshold == null ? 0.75 : a.threshold;
             $('setAudioCooldown').value = a.cooldownSec == null ? 45 : a.cooldownSec;
             $('setAudioLanguage').value = a.language || 'auto';
-            $('setAudioThreads').value = a.cpuThreads == null ? 1 : a.cpuThreads;
+            $('setAudioThreads').value = a.cpuThreads == null ? 2 : a.cpuThreads;
             $('setAudioModelPath').value = a.modelPath || '';
+            var models = a.models || {};
+            var classifier = models.classifier || {};
+            var asr = models.asr || {};
+            $('setAudioClassifierUrl').value = classifier.modelUrl && classifier.modelUrl !== classifier.defaultModelUrl ? classifier.modelUrl : '';
+            $('setAudioAsrUrl').value = asr.modelUrl && asr.modelUrl !== asr.defaultModelUrl ? asr.modelUrl : '';
+            renderAudioModelState('classifier', classifier);
+            renderAudioModelState('asr', asr);
+            var downloading = classifier.state === 'downloading' || asr.state === 'downloading';
+            if (downloading && !audioModelPollTimer) {
+                audioModelPollTimer = setInterval(function () {
+                    loadAudioSettings().catch(function () {});
+                }, 2000);
+            } else if (!downloading && audioModelPollTimer) {
+                clearInterval(audioModelPollTimer);
+                audioModelPollTimer = null;
+            }
             $('setAudioRetention').value = a.retentionDays == null ? 30 : a.retentionDays;
             $('setAudioHint').textContent = a.status || (a.enabled ? '音频分析已启用' : '音频分析未启用');
         } catch (e) {
             if ($('setAudioHint')) $('setAudioHint').textContent = '读取音频设置失败：' + e.message;
+        }
+    }
+
+    function renderAudioModelState(kind, model) {
+        var el = $(kind === 'classifier' ? 'setAudioClassifierState' : 'setAudioAsrState');
+        if (!el || !model) return;
+        var label = kind === 'classifier' ? '声音分类模型' : 'Whisper ASR 模型';
+        var state = model.state || 'missing';
+        var text = state === 'ready' ? label + '已就绪'
+            : state === 'downloading' ? label + '下载中…'
+            : label + '未下载';
+        if (state === 'downloading' && model.downloadProgress >= 0) text += ' ' + model.downloadProgress + '%';
+        if (model.downloadError) text += '，' + model.downloadError;
+        el.textContent = text + '。推荐文件：' + (model.fileName || '');
+    }
+
+    async function downloadAudioModel(kind) {
+        var button = $(kind === 'classifier' ? 'btnAudioClassifierDownload' : 'btnAudioAsrDownload');
+        var input = $(kind === 'classifier' ? 'setAudioClassifierUrl' : 'setAudioAsrUrl');
+        if (button) button.disabled = true;
+        try {
+            await api('api/audio/models/download', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ kind: kind, url: input ? input.value.trim() : '' })
+            });
+            toast('音频模型下载已开始', 'ok');
+            await loadAudioSettings();
+        } catch (e) {
+            toast('音频模型下载失败：' + e.message, 'err');
+        } finally {
+            if (button) button.disabled = false;
         }
     }
 
@@ -4032,7 +4115,7 @@
        映射必然连不上。改为生成一张临时单画面共享看板，链接走当前域名 + /share/{token}，
        免登录、免端口映射，24 小时有效且可随时撤销。 */
     function absUrl(path) {
-        try { return new URL(path, document.baseURI).href; } catch (e) { return path; }
+        return appUrl(path);
     }
     function resetLiveShareUi() {
         state.liveShare = null;
@@ -8242,6 +8325,8 @@
         $('btnSaveHls').addEventListener('click', saveHls);
         $('btnSaveShare').addEventListener('click', saveShare);
         if ($('btnSaveAudio')) $('btnSaveAudio').addEventListener('click', saveAudioSettings);
+        if ($('btnAudioClassifierDownload')) $('btnAudioClassifierDownload').addEventListener('click', function () { downloadAudioModel('classifier'); });
+        if ($('btnAudioAsrDownload')) $('btnAudioAsrDownload').addEventListener('click', function () { downloadAudioModel('asr'); });
         $('btnSavePw').addEventListener('click', changeAccessPassword);
         $('btnSaveAi').addEventListener('click', saveAi);
         if ($('btnSaveFaceRec')) $('btnSaveFaceRec').addEventListener('click', saveFaceRecSettings);

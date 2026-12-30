@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -19,12 +20,21 @@ public class AudioController {
     private final AppSettingsStore settings;
     private final AudioAnalysisService audio;
     private final com.ainvr.web.service.SpeechToTextService speech;
+    private final com.ainvr.web.service.AudioModelService models;
 
     public AudioController(AppSettingsStore settings, AudioAnalysisService audio,
                            com.ainvr.web.service.SpeechToTextService speech) {
+        this(settings, audio, speech, new com.ainvr.web.service.AudioModelService(settings));
+    }
+
+    @Autowired
+    public AudioController(AppSettingsStore settings, AudioAnalysisService audio,
+                           com.ainvr.web.service.SpeechToTextService speech,
+                           com.ainvr.web.service.AudioModelService models) {
         this.settings = settings;
         this.audio = audio;
         this.speech = speech;
+        this.models = models;
     }
 
     @GetMapping("/config")
@@ -43,7 +53,45 @@ public class AudioController {
         out.put("cpuThreads", s.cpuThreads());
         out.put("status", audio.status());
         out.put("asrStatus", speech.status());
+        out.put("models", models.status());
         return out;
+    }
+
+    @GetMapping("/models")
+    public Map<String, Object> models() {
+        return models.status();
+    }
+
+    @GetMapping("/models/status")
+    public Map<String, Object> modelStatus(@RequestParam String kind) {
+        try {
+            return models.modelStatus(kind);
+        } catch (IllegalArgumentException error) {
+            throw ApiException.badRequest(error.getMessage());
+        }
+    }
+
+    @org.springframework.web.bind.annotation.PostMapping("/models/download")
+    public Map<String, Object> downloadModel(@RequestBody(required = false) Map<String, Object> body) {
+        Map<String, Object> input = body == null ? Map.of() : body;
+        String kind = input.get("kind") == null ? "classifier" : String.valueOf(input.get("kind"));
+        String url = input.get("url") == null ? null : String.valueOf(input.get("url"));
+        if (input.containsKey("url") && (url == null || url.isBlank())) {
+            try {
+                if ("asr".equalsIgnoreCase(kind)) settings.saveAudioAsrModelUrl(null);
+                else if ("classifier".equalsIgnoreCase(kind)) settings.saveAudioClassifierModelUrl(null);
+            } catch (IllegalArgumentException error) {
+                throw ApiException.badRequest(error.getMessage());
+            }
+        }
+        boolean started;
+        try {
+            started = models.startDownload(kind, url);
+        } catch (IllegalArgumentException error) {
+            throw ApiException.badRequest(error.getMessage());
+        }
+        if (!started) throw ApiException.conflict("该音频模型正在下载中，请稍候");
+        return Map.of("ok", true, "model", models.modelStatus(kind));
     }
 
     @PutMapping("/config")
